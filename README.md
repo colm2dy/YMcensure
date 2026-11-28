@@ -1,7 +1,5 @@
 # YMcensure (Обход цензуры Яндекс Музыки)
 
-[![Downloads](https://img.shields.io/github/downloads/colm2dy/YMcensure/total?style=flat-square&color=4CAF50&label=Downloads)](https://t.me/censuregram)
-[![Latest Release](https://img.shields.io/github/v/release/colm2dy/YMcensure?style=flat-square&color=2196F3&label=Latest%20Release)](https://t.me/censuregram)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=flat-square&logo=windows)](https://t.me/censuregram)
 [![macOS](https://img.shields.io/badge/macOS-11%2B-000000?style=flat-square&logo=apple)](https://t.me/censuregram)
 [![FAQ](https://img.shields.io/badge/FAQ-частые_вопросы-8A2BE2?style=flat-square)](FAQ.md)

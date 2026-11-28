@@ -19,7 +19,7 @@ import (
 	"ymcensure/internal/ym"
 )
 
-var RepoURL = "https://github.com/colm2dy/YMcensure" // переопределяется при сборке через -ldflags
+var RepoURL = "https://t.me/censuregram" // переопределяется при сборке через -ldflags
 
 const (
 	connectedTimeout = 6 * time.Second

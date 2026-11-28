@@ -116,6 +116,13 @@ type UpdateInfo struct {
 func (a *App) CheckUpdate() { go a.checkUpdate(false) }
 
 func (a *App) checkUpdate(silent bool) {
+	if updatesDisabled {
+		a.mu.Lock()
+		a.update = UpdateInfo{Checked: time.Now().UnixMilli(), Message: "новые версии — в t.me/censuregram"}
+		a.mu.Unlock()
+		a.changed()
+		return
+	}
 	a.mu.Lock()
 	if a.update.Checking {
 		a.mu.Unlock()
