@@ -1,0 +1,30 @@
+name: YMcensure
+options:
+  bundleIdPrefix: ru.censuregram
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  YMcensure:
+    type: application
+    platform: iOS
+    sources:
+      - path: YMcensure
+        excludes: ["Resources/*.js"]
+      - path: YMcensure/Resources/inject-ios.js
+        buildPhase: resources
+    info:
+      path: YMcensure/Info.plist
+      properties:
+        CFBundleDisplayName: YMcensure
+        UIBackgroundModes: [audio]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.censuregram.ymcensure.ios
+        MARKETING_VERSION: "2.3.8"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"

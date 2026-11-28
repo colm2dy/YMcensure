@@ -11,3 +11,9 @@ FkCensor-*
 tools/
 supabase/
 admin/
+
+# iOS
+ios/build/
+ios/Payload/
+ios/*.xcodeproj/
+ios/*.ipa
