@@ -1,0 +1,13 @@
+FkCensor.exe
+YMcensure.exe
+/YMcensure
+YMcensure-*
+/FkCensor
+FkCensor-*
+*.exe
+*.tar.gz
+*.zip
+*.exe~
+tools/
+supabase/
+admin/
