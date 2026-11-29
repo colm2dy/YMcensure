@@ -6,11 +6,16 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <objc/runtime.h>
 #include <unistd.h>
+#include <execinfo.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdio.h>
 #include "ParseLib.h"
 
 static NSString *const kHandled = @"YMCHandled";
 static NSString *const kListURL = @"https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json";
-static __thread BOOL gInternal = NO;
+static char kInternalKey;
 
 #pragma mark - журнал
 
@@ -25,7 +30,7 @@ static void YMLog(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *text = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    dispatch_async(LogQueue(), ^{
+    dispatch_sync(LogQueue(), ^{
         NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         NSString *path = [dir stringByAppendingPathComponent:@"YMcensure.log"];
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -45,12 +50,11 @@ static void YMLog(NSString *fmt, ...) {
 static NSURLSession *InternalSession(void) {
     static NSURLSession *s; static dispatch_once_t o;
     dispatch_once(&o, ^{
-        gInternal = YES;
         NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         c.protocolClasses = @[];
         c.timeoutIntervalForRequest = 30;
+        objc_setAssociatedObject(c, &kInternalKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         s = [NSURLSession sessionWithConfiguration:c];
-        gInternal = NO;
     });
     return s;
 }
@@ -278,7 +282,7 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
 #pragma mark - подключение перехвата к сессиям приложения
 
 static NSURLSessionConfiguration *Patched(NSURLSessionConfiguration *c) {
-    if (gInternal || !c || c.identifier) return c; // свои запросы и фоновые загрузки не трогаем
+    if (!c || c.identifier || objc_getAssociatedObject(c, &kInternalKey)) return c; // свои запросы и фоновые загрузки не трогаем
     NSURLSessionConfiguration *n = [c copy];
     NSArray *pc = n.protocolClasses ?: @[];
     if (![pc containsObject:[YMCProtocol class]]) {
@@ -295,15 +299,58 @@ static id new_session3(id self, SEL _cmd, NSURLSessionConfiguration *c, id d, id
     return ((id (*)(id, SEL, id, id, id))gOrig3)(self, _cmd, Patched(c), d, q);
 }
 
+static int gCrashFD = -1;
+static void CrashHandler(int sig) {
+    if (gCrashFD >= 0) {
+        char b[64];
+        int n = snprintf(b, sizeof b, "\n*** CRASH signal %d\n", sig);
+        write(gCrashFD, b, n);
+        void *bt[64];
+        int c = backtrace(bt, 64);
+        backtrace_symbols_fd(bt, c, gCrashFD);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void ExceptionHandler(NSException *e) {
+    YMLog(@"*** ИСКЛЮЧЕНИЕ %@: %@\n%@", e.name, e.reason, e.callStackSymbols);
+}
+static void InstallCrashHandlers(void) {
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    gCrashFD = open([[dir stringByAppendingPathComponent:@"YMcensure.log"] fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT, 0644);
+    int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGTRAP};
+    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) signal(sigs[i], CrashHandler);
+    NSSetUncaughtExceptionHandler(ExceptionHandler);
+}
+
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"YMcensure загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v2 загружен, pid %d", getpid());
+        InstallCrashHandlers();
+        // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
+        // работаем в безопасном режиме: без перехвата, чтобы приложение хотя бы открылось
+        NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ymc_booting"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if ([fm fileExistsAtPath:flag]) {
+            [fm removeItemAtPath:flag error:nil];
+            YMLog(@"БЕЗОПАСНЫЙ РЕЖИМ: прошлый запуск упал до метки успеха, перехват отключён на этот запуск");
+            return;
+        }
+        [@"1" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
+            YMLog(@"успешный старт: 20 с без падения");
+        });
+        YMLog(@"шаг 1: регистрирую перехват");
         [NSURLProtocol registerClass:[YMCProtocol class]];
+        YMLog(@"шаг 2: подменяю фабрики сессий");
         Method m1 = class_getClassMethod([NSURLSession class], @selector(sessionWithConfiguration:));
         if (m1) gOrig1 = method_setImplementation(m1, (IMP)new_session1);
         Method m3 = class_getClassMethod([NSURLSession class], @selector(sessionWithConfiguration:delegate:delegateQueue:));
         if (m3) gOrig3 = method_setImplementation(m3, (IMP)new_session3);
         YMLog(@"перехват сессий: %@ %@", m1 ? @"1✓" : @"1✗", m3 ? @"3✓" : @"3✗");
+        YMLog(@"шаг 3: запускаю список");
         [[YMCList shared] start];
+        YMLog(@"шаг 4: конструктор закончен");
     }
 }
