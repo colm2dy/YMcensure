@@ -1,0 +1,309 @@
+// YMcensure для нативной Яндекс Музыки (iOS): подменяет звук зацензуренных треков по базе FckCensor.
+// Как работает: перехватывает ответы file-info, находит в них треки из списка замен и вместо
+// ссылки на звук подставляет ссылку на оригинал (transport "raw", без ключа шифрования).
+// Журнал: Документы приложения → YMcensure.log (виден в «Файлах»).
+#import <Foundation/Foundation.h>
+#import <JavaScriptCore/JavaScriptCore.h>
+#import <objc/runtime.h>
+#include <unistd.h>
+#include "ParseLib.h"
+
+static NSString *const kHandled = @"YMCHandled";
+static NSString *const kListURL = @"https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json";
+static __thread BOOL gInternal = NO;
+
+#pragma mark - журнал
+
+static dispatch_queue_t LogQueue(void) {
+    static dispatch_queue_t q; static dispatch_once_t o;
+    dispatch_once(&o, ^{ q = dispatch_queue_create("ymc.log", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+static void YMLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void YMLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *text = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    dispatch_async(LogQueue(), ^{
+        NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *path = [dir stringByAppendingPathComponent:@"YMcensure.log"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDictionary *at = [fm attributesOfItemAtPath:path error:nil];
+        if ([at fileSize] > 512 * 1024) [fm removeItemAtPath:path error:nil];
+        NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], text];
+        NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!h) { [line writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil]; return; }
+        [h seekToEndOfFile];
+        [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [h closeFile];
+    });
+}
+
+#pragma mark - сеть без перехвата
+
+static NSURLSession *InternalSession(void) {
+    static NSURLSession *s; static dispatch_once_t o;
+    dispatch_once(&o, ^{
+        gInternal = YES;
+        NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        c.protocolClasses = @[];
+        c.timeoutIntervalForRequest = 30;
+        s = [NSURLSession sessionWithConfiguration:c];
+        gInternal = NO;
+    });
+    return s;
+}
+
+#pragma mark - список замен
+
+@interface YMCList : NSObject
++ (instancetype)shared;
+- (void)start;
+- (NSString *)urlForTrack:(NSString *)tid;
+@end
+
+@implementation YMCList {
+    NSDictionary<NSString *, NSString *> *_map;
+    JSContext *_ctx;
+    dispatch_queue_t _q;
+    NSString *_cachePath;
+}
+
++ (instancetype)shared {
+    static YMCList *l; static dispatch_once_t o;
+    dispatch_once(&o, ^{ l = [YMCList new]; });
+    return l;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _q = dispatch_queue_create("ymc.list", DISPATCH_QUEUE_SERIAL);
+        NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        _cachePath = [dir stringByAppendingPathComponent:@"ymc_list_v2.json"];
+    }
+    return self;
+}
+
+- (void)start {
+    NSString *cached = [NSString stringWithContentsOfFile:_cachePath encoding:NSUTF8StringEncoding error:nil];
+    if (cached.length) [self ingest:cached source:@"кэш"];
+    [self refresh];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:600 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
+    });
+}
+
+- (void)refresh {
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kListURL]
+                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
+    [[InternalSession() dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+        NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)resp statusCode] : 0;
+        if (e || code != 200 || !d.length) { YMLog(@"список: не скачался (HTTP %ld, %@)", (long)code, e.localizedDescription); return; }
+        NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (!text.length) return;
+        [d writeToFile:self->_cachePath atomically:YES];
+        [self ingest:text source:@"сеть"];
+    }] resume];
+}
+
+- (void)ingest:(NSString *)text source:(NSString *)source {
+    dispatch_async(_q, ^{
+        if (!self->_ctx) {
+            self->_ctx = [JSContext new];
+            self->_ctx.exceptionHandler = ^(JSContext *c, JSValue *ex) { YMLog(@"JS: %@", ex); };
+            [self->_ctx evaluateScript:[NSString stringWithUTF8String:kYMCParseJS]];
+        }
+        self->_ctx[@"__ymcText"] = text;
+        NSString *json = [[self->_ctx evaluateScript:@"__ymcReplacements(__ymcText)"] toString];
+        NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) { YMLog(@"список: не разобрался"); return; }
+        @synchronized (self) { self->_map = obj; }
+        YMLog(@"список (%@): треков %lu", source, (unsigned long)[(NSDictionary *)obj count]);
+    });
+}
+
+- (NSString *)urlForTrack:(NSString *)tid {
+    @synchronized (self) { return _map[tid]; }
+}
+@end
+
+#pragma mark - подмена ответа file-info
+
+static NSString *CodecFor(NSString *url) {
+    NSString *ext = [[[NSURL URLWithString:url] pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"flac"]) return @"flac";
+    if ([ext isEqualToString:@"m4a"] || [ext isEqualToString:@"aac"] || [ext isEqualToString:@"mp4"]) return @"aac";
+    return @"mp3";
+}
+
+static void Walk(id node, int *count) {
+    if ([node isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *d = node;
+        id t = d[@"trackId"];
+        NSString *tid = [t isKindOfClass:[NSString class]] ? t : ([t isKindOfClass:[NSNumber class]] ? [t stringValue] : nil);
+        NSString *url = tid ? [[YMCList shared] urlForTrack:tid] : nil;
+        if (url && (d[@"urls"] || d[@"url"] || d[@"transport"] || d[@"codec"] || d[@"key"])) {
+            [d removeObjectForKey:@"key"];
+            d[@"trackId"] = tid;
+            d[@"realId"] = tid;
+            d[@"codec"] = CodecFor(url);
+            d[@"bitrate"] = @320;
+            d[@"transport"] = @"raw";
+            d[@"gain"] = @NO;
+            d[@"urls"] = @[url];
+            d[@"url"] = url;
+            if (!d[@"quality"]) d[@"quality"] = @"nq";
+            (*count)++;
+            YMLog(@"SUBSTITUTE file-info tid=%@ -> %@", tid, url);
+        }
+        for (id k in [d allKeys]) Walk(d[k], count);
+    } else if ([node isKindOfClass:[NSMutableArray class]]) {
+        for (id x in node) Walk(x, count);
+    }
+}
+
+// схема ответа без значений: для разбора формата по журналу
+static void Shape(id n, int depth, NSMutableString *out) {
+    if (out.length > 1800) return;
+    if ([n isKindOfClass:[NSDictionary class]]) {
+        [out appendString:@"{"];
+        for (id k in [(NSDictionary *)n allKeys]) {
+            [out appendFormat:@"%@:", k];
+            id v = n[k];
+            if ([v isKindOfClass:[NSString class]]) {
+                NSString *s = v;
+                [out appendFormat:@"\"%@%@\"", [s substringToIndex:MIN((NSUInteger)10, s.length)], s.length > 10 ? @"…" : @""];
+            } else Shape(v, depth + 1, out);
+            [out appendString:@","];
+        }
+        [out appendString:@"}"];
+    } else if ([n isKindOfClass:[NSArray class]]) {
+        NSArray *a = n;
+        [out appendFormat:@"[%lu:", (unsigned long)a.count];
+        if (a.count) Shape(a[0], depth + 1, out);
+        [out appendString:@"]"];
+    } else [out appendFormat:@"%@", n];
+}
+
+static NSData *Rewrite(NSData *data, NSURL *url) {
+    static int dumped = 0;
+    NSError *err = nil;
+    id root = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:&err];
+    if (!root) {
+        YMLog(@"file-info %@: не JSON (%lu байт)", url.path, (unsigned long)data.length);
+        return nil;
+    }
+    if (dumped < 6) {
+        dumped++;
+        NSMutableString *shape = [NSMutableString string];
+        Shape(root, 0, shape);
+        YMLog(@"file-info %@ форма: %@", url.path, shape);
+    }
+    int count = 0;
+    Walk(root, &count);
+    if (!count) return nil;
+    return [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingWithoutEscapingSlashes error:nil];
+}
+
+#pragma mark - перехват запросов
+
+@interface YMCProtocol : NSURLProtocol
+@end
+
+@implementation YMCProtocol {
+    NSURLSessionDataTask *_task;
+}
+
++ (BOOL)canInitWithRequest:(NSURLRequest *)r {
+    if ([NSURLProtocol propertyForKey:kHandled inRequest:r]) return NO;
+    NSURL *u = r.URL;
+    NSString *h = u.host.lowercaseString;
+    if (!h.length) return NO;
+    if (![h hasSuffix:@"yandex.net"] && ![h hasSuffix:@"yandex.ru"] && ![h hasSuffix:@"yandex.com"]) return NO;
+    // какие адреса вообще видим (без параметров), по разу — чтобы понять, как устроено приложение
+    static NSMutableSet *seen; static dispatch_once_t o;
+    dispatch_once(&o, ^{ seen = [NSMutableSet set]; });
+    NSString *key = [NSString stringWithFormat:@"%@ %@%@", r.HTTPMethod, h, u.path];
+    @synchronized (seen) {
+        if (seen.count < 150 && ![seen containsObject:key]) { [seen addObject:key]; YMLog(@"запрос: %@", key); }
+    }
+    return [u.path.lowercaseString containsString:@"file-info"];
+}
+
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
+
+- (void)startLoading {
+    NSMutableURLRequest *req = [self.request mutableCopy];
+    [NSURLProtocol setProperty:@YES forKey:kHandled inRequest:req];
+    [req setValue:nil forHTTPHeaderField:@"Accept-Encoding"]; // сжатие снимет сама сессия
+    __weak YMCProtocol *w = self;
+    _task = [InternalSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        YMCProtocol *s = w;
+        if (!s) return;
+        if (err || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
+            YMLog(@"file-info: ошибка сети %@", err.localizedDescription);
+            [s.client URLProtocol:s didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];
+            return;
+        }
+        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
+        NSData *out = data ?: [NSData data];
+        if (hr.statusCode == 200 && data.length) {
+            NSData *re = Rewrite(data, s.request.URL);
+            if (re) out = re;
+        } else {
+            YMLog(@"file-info %@: HTTP %ld", s.request.URL.path, (long)hr.statusCode);
+        }
+        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
+        for (id k in hr.allHeaderFields) {
+            NSString *ks = [k description];
+            if ([ks caseInsensitiveCompare:@"Content-Encoding"] == NSOrderedSame ||
+                [ks caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
+            hdr[ks] = hr.allHeaderFields[k];
+        }
+        hdr[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
+        NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:s.request.URL statusCode:hr.statusCode
+                                                          HTTPVersion:@"HTTP/1.1" headerFields:hdr];
+        [s.client URLProtocol:s didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [s.client URLProtocol:s didLoadData:out];
+        [s.client URLProtocolDidFinishLoading:s];
+    }];
+    [_task resume];
+}
+
+- (void)stopLoading { [_task cancel]; }
+@end
+
+#pragma mark - подключение перехвата к сессиям приложения
+
+static NSURLSessionConfiguration *Patched(NSURLSessionConfiguration *c) {
+    if (gInternal || !c || c.identifier) return c; // свои запросы и фоновые загрузки не трогаем
+    NSURLSessionConfiguration *n = [c copy];
+    NSArray *pc = n.protocolClasses ?: @[];
+    if (![pc containsObject:[YMCProtocol class]]) {
+        n.protocolClasses = [@[[YMCProtocol class]] arrayByAddingObjectsFromArray:pc];
+    }
+    return n;
+}
+
+static IMP gOrig1, gOrig3;
+static id new_session1(id self, SEL _cmd, NSURLSessionConfiguration *c) {
+    return ((id (*)(id, SEL, id))gOrig1)(self, _cmd, Patched(c));
+}
+static id new_session3(id self, SEL _cmd, NSURLSessionConfiguration *c, id d, id q) {
+    return ((id (*)(id, SEL, id, id, id))gOrig3)(self, _cmd, Patched(c), d, q);
+}
+
+__attribute__((constructor)) static void YMCInit(void) {
+    @autoreleasepool {
+        YMLog(@"YMcensure загружен, pid %d", getpid());
+        [NSURLProtocol registerClass:[YMCProtocol class]];
+        Method m1 = class_getClassMethod([NSURLSession class], @selector(sessionWithConfiguration:));
+        if (m1) gOrig1 = method_setImplementation(m1, (IMP)new_session1);
+        Method m3 = class_getClassMethod([NSURLSession class], @selector(sessionWithConfiguration:delegate:delegateQueue:));
+        if (m3) gOrig3 = method_setImplementation(m3, (IMP)new_session3);
+        YMLog(@"перехват сессий: %@ %@", m1 ? @"1✓" : @"1✗", m3 ? @"3✓" : @"3✗");
+        [[YMCList shared] start];
+    }
+}

@@ -1,0 +1,16 @@
+name: Tweak
+on:
+  workflow_dispatch:
+  push:
+    tags: ["tweak-v*"]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios-tweak/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: ios-tweak/YMNight.dylib
+          if-no-files-found: error
