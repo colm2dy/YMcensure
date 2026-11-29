@@ -150,6 +150,10 @@ static void Redraw(void) { LayoutPill(); LayoutPanel(); }
     YMCLogExt(s.on ? @"подмена включена пользователем" : @"подмена выключена пользователем");
     Redraw();
 }
+- (void)openChannel {
+    NSURL *u = [NSURL URLWithString:@"https://t.me/censuregram"];
+    [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+}
 - (void)refresh { if (gRefresh) gRefresh(); YMCLogExt(@"ручное обновление списка"); }
 - (void)shareLog {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -211,6 +215,10 @@ static void BuildUI(UIWindowScene *scene) {
     panel.layer.cornerRadius = 18; panel.clipsToBounds = YES; panel.hidden = YES;
     gPanel = panel;
     UILabel *title = [UILabel new]; title.text = @"YMcensure"; title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+    UILabel *author = [UILabel new]; author.text = @"by t.me/censuregram";
+    author.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; author.textColor = UIColor.systemBlueColor;
+    author.userInteractionEnabled = YES;
+    [author addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[YMCActions shared] action:@selector(openChannel)]];
     gPanelStatus = [UILabel new]; gPanelStatus.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     UILabel *swl = [UILabel new]; swl.text = @"Подмена цензуры"; swl.font = [UIFont systemFontOfSize:16];
     gSwitch = [UISwitch new];
@@ -220,8 +228,9 @@ static void BuildUI(UIWindowScene *scene) {
     gPanelInfo = [UILabel new]; gPanelInfo.numberOfLines = 0; gPanelInfo.font = [UIFont systemFontOfSize:13]; gPanelInfo.textColor = UIColor.secondaryLabelColor;
     UIButton *b1 = MakeButton(@"Обновить список", @selector(refresh));
     UIButton *b2 = MakeButton(@"Поделиться журналом", @selector(shareLog));
+    UIButton *b4 = MakeButton(@"Канал автора · t.me/censuregram", @selector(openChannel));
     UIButton *b3 = MakeButton(@"Свернуть", @selector(togglePanel));
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, gPanelStatus, row, gPanelInfo, b1, b2, b3]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, gPanelInfo, b1, b2, b4, b3]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     gStack = stack;
