@@ -51,8 +51,6 @@ static void YMLog(NSString *fmt, ...) {
 }
 
 void YMCLogExt(NSString *text) { YMLog(@"%@", text); }
-NSDictionary *YMCMeta(void) { return [[YMCList shared] meta]; }
-NSString *YMCReplacementURL(NSString *tid) { return [[YMCList shared] urlForTrack:tid]; }
 
 #pragma mark - сеть без перехвата
 
@@ -154,6 +152,10 @@ static NSURLSession *InternalSession(void) {
     @synchronized (self) { return _meta ?: @{}; }
 }
 @end
+
+NSDictionary *YMCMeta(void) { return [[YMCList shared] meta]; }
+NSString *YMCReplacementURL(NSString *tid) { return [[YMCList shared] urlForTrack:tid]; }
+
 
 #pragma mark - подмена ответа file-info
 
