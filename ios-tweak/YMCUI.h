@@ -3,6 +3,7 @@
 
 void YMCUIStart(BOOL safeMode);
 BOOL YMCEnabled(void);
+BOOL YMCMarksEnabled(void);   // метка ✓ в названиях подменяемых треков
 void YMCNoteList(NSInteger count, NSString *error);   // count < 0 — ошибка загрузки
 void YMCNoteSubstitution(NSString *tid);
 void YMCSetRefreshHandler(void (^handler)(void));

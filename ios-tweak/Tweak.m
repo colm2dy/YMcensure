@@ -58,6 +58,8 @@ static NSURLSession *InternalSession(void) {
         NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         c.protocolClasses = @[];
         c.timeoutIntervalForRequest = 30;
+        c.HTTPCookieStorage = [NSHTTPCookieStorage sharedHTTPCookieStorage];
+        c.HTTPShouldSetCookies = YES;
         objc_setAssociatedObject(c, &kInternalKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         s = [NSURLSession sessionWithConfiguration:c];
     });
@@ -200,8 +202,44 @@ static void Shape(id n, int depth, NSMutableString *out) {
     } else [out appendFormat:@"%@", n];
 }
 
+
+#pragma mark - метки «подменён» в названиях треков
+
+static NSString *const kMarkSuffix = @" ✓";
+
+static void Mark(id node, int *count) {
+    if ([node isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *d = node;
+        id idv = d[@"id"]; id title = d[@"title"];
+        if (title && [title isKindOfClass:[NSString class]] && idv) {
+            NSString *tid = [idv isKindOfClass:[NSString class]] ? idv : ([idv isKindOfClass:[NSNumber class]] ? [idv stringValue] : nil);
+            NSRange colon = [tid rangeOfString:@":"];
+            if (colon.location != NSNotFound) tid = [tid substringToIndex:colon.location];
+            BOOL looksLikeTrack = d[@"durationMs"] || d[@"albums"] || d[@"artists"] || d[@"realId"] || d[@"storageDir"];
+            if (tid && looksLikeTrack && [[YMCList shared] urlForTrack:tid] && ![title hasSuffix:kMarkSuffix]) {
+                d[@"title"] = [title stringByAppendingString:kMarkSuffix];
+                (*count)++;
+            }
+        }
+        for (id k in [d allKeys]) Mark(d[k], count);
+    } else if ([node isKindOfClass:[NSMutableArray class]]) {
+        for (id x in node) Mark(x, count);
+    }
+}
+
 static NSData *Rewrite(NSData *data, NSURL *url) {
     if (!YMCEnabled()) return nil; // подмена выключена в настройках мода
+    BOOL isFileInfo = [url.path.lowercaseString containsString:@"file-info"];
+    if (!isFileInfo) { // обычные ответы API: ставим метку в названия подменяемых треков
+        if (!YMCMarksEnabled() || data.length > 6 * 1024 * 1024) return nil;
+        id r = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:nil];
+        if (!r) return nil;
+        int mc = 0; Mark(r, &mc);
+        if (!mc) return nil;
+        static int mlogged = 0;
+        if (mlogged < 15) { mlogged++; YMLog(@"метки: %d треков в %@", mc, url.path); }
+        return [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingWithoutEscapingSlashes error:nil];
+    }
     static int dumped = 0;
     NSError *err = nil;
     id root = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:&err];
@@ -243,7 +281,12 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
     @synchronized (seen) {
         if (seen.count < 150 && ![seen containsObject:key]) { [seen addObject:key]; YMLog(@"запрос: %@", key); }
     }
-    return [u.path.lowercaseString containsString:@"file-info"];
+    NSString *lp = u.path.lowercaseString;
+    if ([lp containsString:@"file-info"]) return YES;
+    // метки в названиях: только JSON-API музыки, не медиа и не загрузки
+    if (YMCMarksEnabled() && YMCEnabled() && [h hasPrefix:@"api.music."] &&
+        ![lp containsString:@"download"] && ![lp containsString:@"stream"] && ![lp containsString:@"get-file"]) return YES;
+    return NO;
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
@@ -440,7 +483,7 @@ static void InstallCrashGuards(void) {
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v7 (by t.me/censuregram) загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v8 (by t.me/censuregram) загружен, pid %d", getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
