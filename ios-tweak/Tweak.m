@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include "ParseLib.h"
 #include "fishhook.h"
+#import "YMCUI.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
@@ -47,6 +48,8 @@ static void YMLog(NSString *fmt, ...) {
     });
 }
 
+void YMCLogExt(NSString *text) { YMLog(@"%@", text); }
+
 #pragma mark - сеть без перехвата
 
 static NSURLSession *InternalSession(void) {
@@ -66,6 +69,7 @@ static NSURLSession *InternalSession(void) {
 @interface YMCList : NSObject
 + (instancetype)shared;
 - (void)start;
+- (void)refresh;
 - (NSString *)urlForTrack:(NSString *)tid;
 @end
 
@@ -105,7 +109,8 @@ static NSURLSession *InternalSession(void) {
                                                      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
     [[InternalSession() dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)resp statusCode] : 0;
-        if (e || code != 200 || !d.length) { YMLog(@"список: не скачался (HTTP %ld, %@)", (long)code, e.localizedDescription); return; }
+        if (e || code != 200 || !d.length) { YMLog(@"список: не скачался (HTTP %ld, %@)", (long)code, e.localizedDescription);
+            YMCNoteList(-1, code ? [NSString stringWithFormat:@"HTTP %ld", (long)code] : @"нет сети"); return; }
         NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
         if (!text.length) return;
         [d writeToFile:self->_cachePath atomically:YES];
@@ -127,6 +132,7 @@ static NSURLSession *InternalSession(void) {
         if (![obj isKindOfClass:[NSDictionary class]]) { YMLog(@"список: не разобрался"); return; }
         @synchronized (self) { self->_map = obj; }
         YMLog(@"список (%@): треков %lu", source, (unsigned long)[(NSDictionary *)obj count]);
+        YMCNoteList((NSInteger)[(NSDictionary *)obj count], nil);
     });
 }
 
@@ -163,6 +169,7 @@ static void Walk(id node, int *count) {
             if (!d[@"quality"]) d[@"quality"] = @"nq";
             (*count)++;
             YMLog(@"SUBSTITUTE file-info tid=%@ -> %@", tid, url);
+            YMCNoteSubstitution(tid);
         }
         for (id k in [d allKeys]) Walk(d[k], count);
     } else if ([node isKindOfClass:[NSMutableArray class]]) {
@@ -194,6 +201,7 @@ static void Shape(id n, int depth, NSMutableString *out) {
 }
 
 static NSData *Rewrite(NSData *data, NSURL *url) {
+    if (!YMCEnabled()) return nil; // подмена выключена в настройках мода
     static int dumped = 0;
     NSError *err = nil;
     id root = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:&err];
@@ -432,7 +440,7 @@ static void InstallCrashGuards(void) {
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v4 загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v6 загружен, pid %d", getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
@@ -442,6 +450,7 @@ __attribute__((constructor)) static void YMCInit(void) {
         if ([fm fileExistsAtPath:flag]) {
             [fm removeItemAtPath:flag error:nil];
             YMLog(@"БЕЗОПАСНЫЙ РЕЖИМ: прошлый запуск упал до метки успеха, перехват отключён на этот запуск");
+            YMCUIStart(YES);
             return;
         }
         [@"1" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -459,6 +468,8 @@ __attribute__((constructor)) static void YMCInit(void) {
         YMLog(@"перехват сессий: %@ %@", m1 ? @"1✓" : @"1✗", m3 ? @"3✓" : @"3✗");
         YMLog(@"шаг 3: запускаю список");
         [[YMCList shared] start];
+        YMCSetRefreshHandler(^{ [[YMCList shared] refresh]; });
+        YMCUIStart(NO);
         YMLog(@"шаг 4: конструктор закончен");
     }
 }
