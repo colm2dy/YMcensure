@@ -12,6 +12,8 @@
 #include <string.h>
 #include <stdio.h>
 #include "ParseLib.h"
+#include "fishhook.h"
+#import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
 static NSString *const kListURL = @"https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json";
@@ -353,6 +355,70 @@ static id new_initFileDir(id self, SEL _cmd, NSString *p, BOOL d) {
     return ((id (*)(id, SEL, id, BOOL))gOrigInitFileDir)(self, _cmd, p, d);
 }
 
+#pragma mark - вход в аккаунт: связка ключей
+// После переподписи приложения группа доступа к связке ключей (TeamID.bundle) другая, и запросы
+// с прежней группой дают ошибку -34018: вход в аккаунт не сохраняется. Убираем kSecAttrAccessGroup
+// из запросов: система сама использует группу приложения.
+static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *);
+static OSStatus (*orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *);
+static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef);
+static OSStatus (*orig_SecItemDelete)(CFDictionaryRef);
+
+static CFDictionaryRef StripGroup(CFDictionaryRef d) { // новая копия без группы или NULL, если группы нет
+    if (!d || !CFDictionaryContainsKey(d, kSecAttrAccessGroup)) return NULL;
+    CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, d);
+    CFDictionaryRemoveValue(m, kSecAttrAccessGroup);
+    return m;
+}
+
+static void NoteKeychain(const char *fn, OSStatus st, BOOL stripped) {
+    static int n = 0;
+    if (n >= 40) return;
+    if (st != errSecSuccess && st != errSecItemNotFound) { n++; YMLog(@"keychain %s: OSStatus %d (группа убрана: %d)", fn, (int)st, stripped); }
+    else if (stripped && n < 8) { n++; YMLog(@"keychain %s: убрал access group, результат %d", fn, (int)st); }
+}
+
+static OSStatus my_SecItemAdd(CFDictionaryRef a, CFTypeRef *r) {
+    CFDictionaryRef s = StripGroup(a);
+    OSStatus st = orig_SecItemAdd(s ?: a, r);
+    if (s) CFRelease(s);
+    NoteKeychain("Add", st, s != NULL);
+    return st;
+}
+static OSStatus my_SecItemCopyMatching(CFDictionaryRef q, CFTypeRef *r) {
+    CFDictionaryRef s = StripGroup(q);
+    OSStatus st = orig_SecItemCopyMatching(s ?: q, r);
+    if (s) CFRelease(s);
+    NoteKeychain("Copy", st, s != NULL);
+    return st;
+}
+static OSStatus my_SecItemUpdate(CFDictionaryRef q, CFDictionaryRef u) {
+    CFDictionaryRef s = StripGroup(q), su = StripGroup(u);
+    OSStatus st = orig_SecItemUpdate(s ?: q, su ?: u);
+    if (s) CFRelease(s);
+    if (su) CFRelease(su);
+    NoteKeychain("Update", st, s != NULL || su != NULL);
+    return st;
+}
+static OSStatus my_SecItemDelete(CFDictionaryRef q) {
+    CFDictionaryRef s = StripGroup(q);
+    OSStatus st = orig_SecItemDelete(s ?: q);
+    if (s) CFRelease(s);
+    NoteKeychain("Delete", st, s != NULL);
+    return st;
+}
+
+static void InstallKeychainFix(void) {
+    struct rebinding rb[] = {
+        {"SecItemAdd", (void *)my_SecItemAdd, (void **)&orig_SecItemAdd},
+        {"SecItemCopyMatching", (void *)my_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching},
+        {"SecItemUpdate", (void *)my_SecItemUpdate, (void **)&orig_SecItemUpdate},
+        {"SecItemDelete", (void *)my_SecItemDelete, (void **)&orig_SecItemDelete},
+    };
+    int rc = rebind_symbols(rb, 4);
+    YMLog(@"связка ключей: перехват %@ (rc=%d)", rc == 0 ? @"✓" : @"✗", rc);
+}
+
 static void InstallCrashGuards(void) {
     Method m = class_getInstanceMethod([NSFileManager class], @selector(containerURLForSecurityApplicationGroupIdentifier:));
     if (m) gOrigContainer = method_setImplementation(m, (IMP)new_container);
@@ -361,11 +427,12 @@ static void InstallCrashGuards(void) {
     Method b = class_getInstanceMethod([NSURL class], @selector(initFileURLWithPath:isDirectory:));
     if (b) gOrigInitFileDir = method_setImplementation(b, (IMP)new_initFileDir);
     YMLog(@"страховки от краша: group %@, url %@ %@", m ? @"✓" : @"✗", a ? @"✓" : @"✗", b ? @"✓" : @"✗");
+    InstallKeychainFix();
 }
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v3 загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v4 загружен, pid %d", getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
