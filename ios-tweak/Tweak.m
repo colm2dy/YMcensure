@@ -14,6 +14,7 @@
 #include "ParseLib.h"
 #include "fishhook.h"
 #import "YMCUI.h"
+#import "YMCHistory.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
@@ -172,6 +173,10 @@ static void Walk(id node, int *count) {
             (*count)++;
             YMLog(@"SUBSTITUTE file-info tid=%@ -> %@", tid, url);
             YMCNoteSubstitution(tid);
+            YMCHistoryAdd(tid, YMCStatusReplaced);
+        }
+        else if (tid && !url && (d[@"urls"] || d[@"url"] || d[@"transport"] || d[@"codec"] || d[@"key"])) {
+            YMCHistoryAdd(tid, YMCStatusNone);
         }
         for (id k in [d allKeys]) Walk(d[k], count);
     } else if ([node isKindOfClass:[NSMutableArray class]]) {
@@ -207,7 +212,27 @@ static void Shape(id n, int depth, NSMutableString *out) {
 
 static NSString *const kMarkSuffix = @" ✓";
 
-static void Mark(id node, int *count) {
+static NSString *ArtistsOf(NSDictionary *d) {
+    NSMutableArray *names = [NSMutableArray array];
+    id arts = d[@"artists"];
+    if ([arts isKindOfClass:[NSArray class]]) {
+        for (id a in arts) if ([a isKindOfClass:[NSDictionary class]] && [a[@"name"] isKindOfClass:[NSString class]]) [names addObject:a[@"name"]];
+    }
+    return [[names subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)3, names.count))] componentsJoinedByString:@", "];
+}
+
+static NSString *CoverOf(NSDictionary *d) {
+    id c = d[@"coverUri"] ?: d[@"ogImage"];
+    if ([c isKindOfClass:[NSString class]]) return c;
+    id al = d[@"albums"];
+    if ([al isKindOfClass:[NSArray class]] && [al count] && [al[0] isKindOfClass:[NSDictionary class]]) {
+        id c2 = al[0][@"coverUri"];
+        if ([c2 isKindOfClass:[NSString class]]) return c2;
+    }
+    return nil;
+}
+
+static void Scan(id node, int *count, BOOL doMark) {
     if ([node isKindOfClass:[NSMutableDictionary class]]) {
         NSMutableDictionary *d = node;
         id idv = d[@"id"]; id title = d[@"title"];
@@ -216,14 +241,18 @@ static void Mark(id node, int *count) {
             NSRange colon = [tid rangeOfString:@":"];
             if (colon.location != NSNotFound) tid = [tid substringToIndex:colon.location];
             BOOL looksLikeTrack = d[@"durationMs"] || d[@"albums"] || d[@"artists"] || d[@"realId"] || d[@"storageDir"];
-            if (tid && looksLikeTrack && [[YMCList shared] urlForTrack:tid] && ![title hasSuffix:kMarkSuffix]) {
-                d[@"title"] = [title stringByAppendingString:kMarkSuffix];
-                (*count)++;
+            if (tid && looksLikeTrack) {
+                NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
+                YMCHistoryNoteMeta(tid, clean, ArtistsOf(d), CoverOf(d));
+                if (doMark && [[YMCList shared] urlForTrack:tid] && ![title hasSuffix:kMarkSuffix]) {
+                    d[@"title"] = [title stringByAppendingString:kMarkSuffix];
+                    (*count)++;
+                }
             }
         }
-        for (id k in [d allKeys]) Mark(d[k], count);
+        for (id k in [d allKeys]) Scan(d[k], count, doMark);
     } else if ([node isKindOfClass:[NSMutableArray class]]) {
-        for (id x in node) Mark(x, count);
+        for (id x in node) Scan(x, count, doMark);
     }
 }
 
@@ -231,10 +260,10 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
     if (!YMCEnabled()) return nil; // подмена выключена в настройках мода
     BOOL isFileInfo = [url.path.lowercaseString containsString:@"file-info"];
     if (!isFileInfo) { // обычные ответы API: ставим метку в названия подменяемых треков
-        if (!YMCMarksEnabled() || data.length > 6 * 1024 * 1024) return nil;
+        if (data.length > 6 * 1024 * 1024) return nil;
         id r = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:nil];
         if (!r) return nil;
-        int mc = 0; Mark(r, &mc);
+        int mc = 0; Scan(r, &mc, YMCMarksEnabled());
         if (!mc) return nil;
         static int mlogged = 0;
         if (mlogged < 15) { mlogged++; YMLog(@"метки: %d треков в %@", mc, url.path); }
@@ -257,6 +286,18 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
     Walk(root, &count);
     if (!count) return nil;
     return [NSJSONSerialization dataWithJSONObject:root options:NSJSONWritingWithoutEscapingSlashes error:nil];
+}
+
+static NSString *TrackIdFromURL(NSURL *u) {
+    NSURLComponents *c = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
+    for (NSURLQueryItem *q in c.queryItems) {
+        NSString *n = q.name.lowercaseString;
+        if ([n isEqualToString:@"trackid"] || [n isEqualToString:@"track_id"] || [n isEqualToString:@"track-id"]) {
+            NSString *v = q.value; NSRange r = [v rangeOfString:@":"];
+            return r.location == NSNotFound ? v : [v substringToIndex:r.location];
+        }
+    }
+    return nil;
 }
 
 #pragma mark - перехват запросов
@@ -284,7 +325,7 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
     NSString *lp = u.path.lowercaseString;
     if ([lp containsString:@"file-info"]) return YES;
     // метки в названиях: только JSON-API музыки, не медиа и не загрузки
-    if (YMCMarksEnabled() && YMCEnabled() && [h hasPrefix:@"api.music."] &&
+    if (YMCEnabled() && [h hasPrefix:@"api.music."] &&
         ![lp containsString:@"download"] && ![lp containsString:@"stream"] && ![lp containsString:@"get-file"]) return YES;
     return NO;
 }
@@ -300,7 +341,8 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
         YMCProtocol *s = w;
         if (!s) return;
         if (err || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
-            YMLog(@"file-info: ошибка сети %@", err.localizedDescription);
+            YMLog(@"%@: ошибка сети %@", s.request.URL.path, err.localizedDescription);
+            if ([s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
             [s.client URLProtocol:s didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];
             return;
         }
@@ -310,7 +352,8 @@ static NSData *Rewrite(NSData *data, NSURL *url) {
             NSData *re = Rewrite(data, s.request.URL);
             if (re) out = re;
         } else {
-            YMLog(@"file-info %@: HTTP %ld", s.request.URL.path, (long)hr.statusCode);
+            YMLog(@"%@: HTTP %ld", s.request.URL.path, (long)hr.statusCode);
+            if ([s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
         }
         NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
         for (id k in hr.allHeaderFields) {
@@ -483,7 +526,7 @@ static void InstallCrashGuards(void) {
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v8 (by t.me/censuregram) загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v9 (by t.me/censuregram) загружен, pid %d", getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз

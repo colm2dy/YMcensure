@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import "YMCUI.h"
+#import "YMCHistory.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kMarksKey = @"ymc_marks";
@@ -161,6 +162,7 @@ static void Redraw(void) { LayoutPill(); LayoutPanel(); }
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
     YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
 }
+- (void)openHistory { YMCShowHistory(gRoot); }
 - (void)openChannel {
     NSURL *u = [NSURL URLWithString:@"https://t.me/censuregram"];
     [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
@@ -242,11 +244,13 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[mkl, gMarksSwitch]];
     row2.axis = UILayoutConstraintAxisHorizontal; row2.alignment = UIStackViewAlignmentCenter; row2.distribution = UIStackViewDistributionEqualSpacing;
     gPanelInfo = [UILabel new]; gPanelInfo.numberOfLines = 0; gPanelInfo.font = [UIFont systemFontOfSize:13]; gPanelInfo.textColor = UIColor.secondaryLabelColor;
+    UIButton *b0 = MakeButton(@"История и статистика", @selector(openHistory));
+    b0.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.25];
     UIButton *b1 = MakeButton(@"Обновить список", @selector(refresh));
     UIButton *b2 = MakeButton(@"Поделиться журналом", @selector(shareLog));
     UIButton *b4 = MakeButton(@"Канал автора · t.me/censuregram", @selector(openChannel));
     UIButton *b3 = MakeButton(@"Свернуть", @selector(togglePanel));
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, row2, gPanelInfo, b1, b2, b4, b3]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, row2, gPanelInfo, b0, b1, b2, b4, b3]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     gStack = stack;
