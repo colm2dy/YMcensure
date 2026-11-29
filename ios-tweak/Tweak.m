@@ -323,10 +323,51 @@ static void InstallCrashHandlers(void) {
     NSSetUncaughtExceptionHandler(ExceptionHandler);
 }
 
+#pragma mark - обход краша без App Group
+// Приложение, установленное без привилегий разработчика, не получает общую папку (App Group):
+// containerURLForSecurityApplicationGroupIdentifier: даёт nil, и встроенная аналитика (AppMetrica)
+// падает на nil-пути. Подставляем обычную папку внутри песочницы, как делал и YMNight.
+static IMP gOrigContainer, gOrigInitFile, gOrigInitFileDir;
+
+static NSURL *new_container(id self, SEL _cmd, NSString *gid) {
+    NSURL *u = ((NSURL *(*)(id, SEL, id))gOrigContainer)(self, _cmd, gid);
+    if (u) return u;
+    NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [[base stringByAppendingPathComponent:@"YMCGroups"] stringByAppendingPathComponent:gid.length ? gid : @"default"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    static NSMutableSet *logged; static dispatch_once_t o;
+    dispatch_once(&o, ^{ logged = [NSMutableSet set]; });
+    @synchronized (logged) {
+        if (![logged containsObject:gid ?: @""]) { [logged addObject:gid ?: @""]; YMLog(@"app group %@: нет доступа, подставляю %@", gid, dir); }
+    }
+    return [NSURL fileURLWithPath:dir isDirectory:YES];
+}
+
+// последняя страховка: nil-путь в NSURL бросает исключение и убивает приложение
+static id new_initFile(id self, SEL _cmd, NSString *p) {
+    if (!p) { YMLog(@"initFileURLWithPath:nil → nil (%@)", [NSThread callStackSymbols].count > 3 ? [NSThread callStackSymbols][2] : @""); return nil; }
+    return ((id (*)(id, SEL, id))gOrigInitFile)(self, _cmd, p);
+}
+static id new_initFileDir(id self, SEL _cmd, NSString *p, BOOL d) {
+    if (!p) { YMLog(@"initFileURLWithPath:isDirectory: nil → nil"); return nil; }
+    return ((id (*)(id, SEL, id, BOOL))gOrigInitFileDir)(self, _cmd, p, d);
+}
+
+static void InstallCrashGuards(void) {
+    Method m = class_getInstanceMethod([NSFileManager class], @selector(containerURLForSecurityApplicationGroupIdentifier:));
+    if (m) gOrigContainer = method_setImplementation(m, (IMP)new_container);
+    Method a = class_getInstanceMethod([NSURL class], @selector(initFileURLWithPath:));
+    if (a) gOrigInitFile = method_setImplementation(a, (IMP)new_initFile);
+    Method b = class_getInstanceMethod([NSURL class], @selector(initFileURLWithPath:isDirectory:));
+    if (b) gOrigInitFileDir = method_setImplementation(b, (IMP)new_initFileDir);
+    YMLog(@"страховки от краша: group %@, url %@ %@", m ? @"✓" : @"✗", a ? @"✓" : @"✗", b ? @"✓" : @"✗");
+}
+
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v2 загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v3 загружен, pid %d", getpid());
         InstallCrashHandlers();
+        InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
         // работаем в безопасном режиме: без перехвата, чтобы приложение хотя бы открылось
         NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ymc_booting"];
