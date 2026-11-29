@@ -19,7 +19,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          grep -E "error:|fatal" build.log | head -15 | while IFS= read -r l; do echo "::error::${l:0:400}"; done
+          grep -E "error|fatal|ld:|Undefined|referenced from|symbol" build.log | head -20 | while IFS= read -r l; do echo "::error::${l:0:400}"; done
       - uses: actions/upload-artifact@v4
         with:
           name: tweak
