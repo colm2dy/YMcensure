@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["tweak-v*"]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-15
@@ -14,3 +16,7 @@ jobs:
           name: tweak
           path: ios-tweak/YMNight.dylib
           if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: ios-tweak/YMNight.dylib
