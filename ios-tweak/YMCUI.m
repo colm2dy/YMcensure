@@ -5,6 +5,7 @@
 #import "YMCHistory.h"
 #import "YMCRevive.h"
 #import "YMCTheme.h"
+#import "YMCExtras.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
@@ -22,6 +23,12 @@ static NSString *gLastTid;
 static NSDate *gLastSubDate;
 static NSString *gCurrentTid;         // трек, который сейчас играет из подмены (по плееру)
 static void (^gRefresh)(void);
+static BOOL gPlayerHooked;
+static NSInteger gSleepChoice;
+static NSDate *gSleepChoiceDate;
+static NSString *gInfoSig;
+static UILabel *Lbl(NSString *style, NSString *color, NSString *text);
+static void UpdateExtrasUI(void);
 
 BOOL YMCEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kEnabledKey];
@@ -90,11 +97,15 @@ static UIView *gScrim, *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
-static M3Switch *gSwMain, *gSwRevive, *gSwMarks;
+static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwLrc;
+static UIStackView *gInfoRow;
+static UILabel *gSleepLabel;
+static NSArray<M3Chip *> *gSleepChips, *gSpeedChips;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
 + (instancetype)shared;
+- (void)dialogButton:(UIButton *)b;
 @end
 
 // 0 — работает, 1 — ждём список, 2 — безопасный режим, 3 — выключен
@@ -185,7 +196,7 @@ static void LayoutSheet(void) {
     gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
-static void Redraw(void) { LayoutPill(); LayoutSheet(); }
+static void Redraw(void) { UpdateExtrasUI(); LayoutPill(); LayoutSheet(); }
 
 static void SetSheetOpen(BOOL open) {
     if (!gSheet || open == gSheetOpen) return;
@@ -207,6 +218,85 @@ static void SetSheetOpen(BOOL open) {
             if (!gSheetOpen) { gScrim.hidden = YES; gSheet.hidden = YES; }
         }];
     }
+}
+
+
+#pragma mark - диалог Material 3
+
+static UIView *gDlg;
+static UITextField *gDlgField;
+static void (^gDlgHandler)(NSInteger);
+static UIWindow *gPrevKey;
+
+static void DismissDialog(void) {
+    UIView *d = gDlg; gDlg = nil;
+    if (gPrevKey) { [gPrevKey makeKeyWindow]; gPrevKey = nil; }
+    if (!d) return;
+    [UIView animateWithDuration:0.2 animations:^{ d.alpha = 0; } completion:^(BOOL f) { [d removeFromSuperview]; }];
+}
+
+static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArray<NSString *> *buttons, void (^handler)(NSInteger)) {
+    if (!gRoot) return;
+    DismissDialog();
+    gDlgHandler = [handler copy];
+    gDlgField = [accessory isKindOfClass:[UITextField class]] ? (UITextField *)accessory : nil;
+
+    UIView *scrim = [[UIView alloc] initWithFrame:gRoot.view.bounds];
+    scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    scrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
+    UIView *card = [UIView new];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = M3(@"surfaceContainerHigh");
+    card.layer.cornerRadius = 28;
+    M3Elevate(card, 3);
+
+    NSMutableArray *items = [NSMutableArray arrayWithObject:Lbl(@"headlineSmall", @"onSurface", title)];
+    if (body.length) [items addObject:Lbl(@"bodyMedium", @"onSurfaceVariant", body)];
+    if (accessory) [items addObject:accessory];
+    UIStackView *btns = [UIStackView new];
+    btns.axis = UILayoutConstraintAxisHorizontal; btns.spacing = 4; btns.alignment = UIStackViewAlignmentCenter;
+    UIView *spacer = [UIView new];
+    [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [btns addArrangedSubview:spacer];
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        M3Button *b = [M3Button button:buttons[i] style:M3ButtonText symbol:nil];
+        b.tag = (NSInteger)i;
+        [b addTarget:[YMCActions shared] action:@selector(dialogButton:) forControlEvents:UIControlEventTouchUpInside];
+        [b.heightAnchor constraintEqualToConstant:40].active = YES;
+        [btns addArrangedSubview:b];
+    }
+    [items addObject:btns];
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:items];
+    st.axis = UILayoutConstraintAxisVertical; st.spacing = 14;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:st];
+    [scrim addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24],
+        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24],
+        [st.topAnchor constraintEqualToAnchor:card.topAnchor constant:24],
+        [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+        [card.centerXAnchor constraintEqualToAnchor:scrim.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:scrim.centerYAnchor constant:-60],
+        [card.widthAnchor constraintEqualToConstant:MIN(gRoot.view.bounds.size.width - 48, 400)],
+    ]];
+    [gRoot.view addSubview:scrim];
+    gDlg = scrim;
+    scrim.alpha = 0;
+    card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:0 animations:^{
+        scrim.alpha = 1; card.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    if (gDlgField) {
+        for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != gWindow) { gPrevKey = w; break; }
+        [gWindow makeKeyWindow];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [gDlgField becomeFirstResponder]; });
+    }
+}
+
+static void Haptic(void) {
+    UIImpactFeedbackGenerator *g = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [g impactOccurred];
 }
 
 @implementation YMCActions
@@ -242,6 +332,105 @@ static void SetSheetOpen(BOOL open) {
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[u] applicationActivities:nil];
     vc.popoverPresentationController.sourceView = gSheet;
     [gRoot presentViewController:vc animated:YES completion:nil];
+}
+- (void)dialogButton:(UIButton *)b {
+    void (^h)(NSInteger) = gDlgHandler; gDlgHandler = nil;
+    UITextField *keep = gDlgField;
+    DismissDialog();
+    if (h) h(b.tag);
+    if (gDlgField == keep) gDlgField = nil;
+}
+- (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
+- (void)lrcChanged:(M3Switch *)s { YMCSetLrclibEnabled(s.on); }
+- (void)sleepTap:(UITapGestureRecognizer *)g {
+    gSleepChoice = g.view.tag; gSleepChoiceDate = [NSDate date];
+    YMCSleepSet(gSleepChoice);
+    Haptic(); UpdateExtrasUI();
+}
+- (void)speedTap:(UITapGestureRecognizer *)g {
+    YMCSpeedSet(g.view.tag / 100.0f);
+    Haptic(); UpdateExtrasUI();
+}
+- (void)selfTest {
+    Haptic();
+    NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *dg = YMCDiagnostics();
+        NSMutableArray *L = [NSMutableArray array];
+        [L addObject:lc > 0 ? [NSString stringWithFormat:@"✓ Список замен: %ld треков", (long)lc]
+                            : [NSString stringWithFormat:@"✗ Список замен не загружен%@", lerr ? [@" (" stringByAppendingFormat:@"%@)", lerr] : @""]];
+        NSString *sample = YMCAnyReplacementURL();
+        if (sample) {
+            NSInteger st = YMCHeadStatus(sample);
+            [L addObject:(st >= 200 && st < 400) ? @"✓ Источник оригиналов отвечает"
+                                                 : [NSString stringWithFormat:@"✗ Источник оригиналов не отвечает (код %ld)", (long)st]];
+        }
+        NSInteger api = [dg[@"apiSeen"] integerValue], fi = [dg[@"fileInfoSeen"] integerValue];
+        [L addObject:api > 0 ? [NSString stringWithFormat:@"✓ Запросы к API идут через мод: %ld", (long)api]
+                             : @"! Пока не было запросов к API. Откройте любую страницу в приложении"];
+        if (subs > 0) [L addObject:[NSString stringWithFormat:@"✓ Подмена звука сработала %ld раз за запуск", (long)subs]];
+        else if (fi > 0) [L addObject:[NSString stringWithFormat:@"! Запросов звука: %ld, подмен пока нет. Включите трек из списка", (long)fi]];
+        else [L addObject:@"! Запросов звука ещё не было. Включите любой трек"];
+        [L addObject:ph ? @"✓ Перехват плеера включён" : @"✗ Перехват плеера не включился"];
+        [L addObject:[dg[@"keychain"] boolValue] ? @"✓ Вход в аккаунт: связка ключей исправлена" : @"✗ Исправление связки ключей не включилось"];
+        [L addObject:([dg[@"group"] boolValue] && [dg[@"url"] boolValue]) ? @"✓ Защита от вылета включена" : @"✗ Защита от вылета не включилась"];
+        NSInteger days = YMCProvisionDaysLeft();
+        if (days != NSIntegerMax) [L addObject:days >= 0 ? [NSString stringWithFormat:@"%@ Подпись приложения: осталось %ld дн.", days <= 2 ? @"!" : @"✓", (long)days]
+                                                      : @"✗ Подпись приложения истекла, переподпишите его"];
+        [L addObject:YMCAppVersionVerified() ? [NSString stringWithFormat:@"✓ Версия приложения %@ проверена", YMCAppVersion()]
+                                             : [NSString stringWithFormat:@"! Версия приложения %@ не проверена, что-то может не работать", YMCAppVersion()]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Журнал", @"Закрыть"], ^(NSInteger i) {
+                if (i == 0) [[YMCActions shared] shareLog];
+            });
+        });
+    });
+}
+- (void)exportLikes {
+    ShowDialog(@"«Мне нравится» в файл", @"Мод соберёт ваши лайки с названиями и ссылками на треки. Выберите формат файла.", nil, @[@"CSV", @"JSON", @"Отмена"], ^(NSInteger i) {
+        if (i > 1) return;
+        YMCExportLikes(i == 1, gRoot, ^(NSString *msg) {
+            if (msg) ShowDialog(@"Экспорт не получился", msg, nil, @[@"OK"], nil);
+        });
+    });
+}
+- (void)reportCensor {
+    NSString *text = YMCCensorReportText();
+    if (!text) {
+        ShowDialog(@"Сообщить о цензуре", @"Сначала включите трек, о котором хотите сообщить: название берётся из плеера.", nil, @[@"OK"], nil);
+        return;
+    }
+    NSString *tid = YMCSeenIdForNowPlaying();
+    if (tid && YMCReplacementURL(tid)) {
+        ShowDialog(@"Трек уже в базе", @"Для этого трека оригинал есть в базе, сообщать не нужно. Если слышите запикивание, проверьте, что подмена включена.", nil, @[@"OK"], nil);
+        return;
+    }
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[text] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = gRoot.view;
+    vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(gRoot.view.bounds), CGRectGetMidY(gRoot.view.bounds), 1, 1);
+    [gRoot presentViewController:vc animated:YES completion:nil];
+}
+- (void)listSource {
+    UITextField *tf = [UITextField new];
+    tf.text = YMCListURL();
+    tf.font = M3Font(@"bodyMedium"); tf.textColor = M3(@"onSurface");
+    tf.backgroundColor = M3(@"surfaceContainerHighest");
+    tf.layer.cornerRadius = 12;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 10)]; tf.leftViewMode = UITextFieldViewModeAlways;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.keyboardType = UIKeyboardTypeURL; tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    [tf.heightAnchor constraintEqualToConstant:48].active = YES;
+    ShowDialog(@"Источник списка", @"Адрес JSON со списком замен (только https). Нужен, если стандартный источник недоступен.", tf, @[@"Отмена", @"Стандартный", @"Сохранить"], ^(NSInteger i) {
+        if (i == 1) { YMCSetListURL(nil); if (gRefresh) gRefresh(); return; }
+        if (i != 2) return;
+        NSString *v = [tf.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (v.length && ![v hasPrefix:@"https://"]) {
+            ShowDialog(@"Неверный адрес", @"Адрес должен начинаться с https://", nil, @[@"OK"], nil);
+            return;
+        }
+        YMCSetListURL(v);
+        if (gRefresh) gRefresh();
+    });
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
     CGPoint t = [g translationInView:gRoot.view];
@@ -287,6 +476,64 @@ static UIView *CardWith(UIView *content, UIEdgeInsets in, CGFloat radius) {
         [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-in.bottom],
     ]];
     return card;
+}
+
+
+static UIStackView *Pair(UIView *a, UIView *b) {
+    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[a, b]];
+    s.axis = UILayoutConstraintAxisHorizontal; s.distribution = UIStackViewDistributionFillEqually; s.spacing = 8;
+    return s;
+}
+
+static UIStackView *ChipRow(NSArray<NSString *> *titles, NSArray<NSNumber *> *tags, SEL action, NSMutableArray<M3Chip *> *out) {
+    UIStackView *row = [UIStackView new];
+    row.axis = UILayoutConstraintAxisHorizontal; row.distribution = UIStackViewDistributionFillEqually; row.spacing = 6;
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        M3Chip *c = [M3Chip chip:titles[i] style:M3ChipFilter];
+        c.noCheck = YES;
+        c.tag = tags[i].integerValue;
+        c.userInteractionEnabled = YES;
+        [c addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[YMCActions shared] action:action]];
+        [c.heightAnchor constraintEqualToConstant:36].active = YES;
+        [row addArrangedSubview:c];
+        [out addObject:c];
+    }
+    return row;
+}
+
+static void UpdateExtrasUI(void) {
+    if (!gInfoRow) return;
+    NSTimeInterval rem = YMCSleepRemaining();
+    if (rem <= 0 && gSleepChoice != 0 && -[gSleepChoiceDate timeIntervalSinceNow] > 2) gSleepChoice = 0;
+    gSleepLabel.text = rem > 0 ? [NSString stringWithFormat:@"Таймер сна · осталось %02d:%02d", (int)rem / 60, (int)rem % 60] : @"Таймер сна";
+    for (M3Chip *c in gSleepChips) {
+        BOOL sel = rem > 0 ? (c.tag == gSleepChoice) : (c.tag == 0);
+        c.style = sel ? M3ChipFilterSelected : M3ChipFilter;
+    }
+    float sp = YMCSpeed();
+    for (M3Chip *c in gSpeedChips) c.style = fabsf(c.tag / 100.0f - sp) < 0.01f ? M3ChipFilterSelected : M3ChipFilter;
+    if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
+    if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
+
+    // сведения: подпись, версия, заблокированные запросы
+    NSMutableArray *specs = [NSMutableArray array];
+    NSInteger days = YMCProvisionDaysLeft();
+    if (days != NSIntegerMax) {
+        if (days < 0) [specs addObject:@[@"Подпись истекла", @(M3ChipError)]];
+        else [specs addObject:@[[NSString stringWithFormat:@"Подпись: %ld дн.", (long)days], @(days <= 1 ? M3ChipError : (days <= 3 ? M3ChipNeutral : M3ChipGood))]];
+    }
+    [specs addObject:YMCAppVersionVerified() ? @[[NSString stringWithFormat:@"Версия %@", YMCAppVersion()], @(M3ChipGood)]
+                                             : @[[NSString stringWithFormat:@"Версия %@ не проверена", YMCAppVersion()], @(M3ChipError)]];
+    if (YMCBlockedCount() > 0) [specs addObject:@[[NSString stringWithFormat:@"Заблокировано: %ld", (long)YMCBlockedCount()], @(M3ChipNeutral)]];
+    NSMutableString *sig = [NSMutableString string];
+    for (NSArray *s in specs) [sig appendFormat:@"%@|%@;", s[0], s[1]];
+    if ([sig isEqualToString:gInfoSig]) return;
+    gInfoSig = [sig copy];
+    for (UIView *v in gInfoRow.arrangedSubviews) { [gInfoRow removeArrangedSubview:v]; [v removeFromSuperview]; }
+    for (NSArray *s in specs) [gInfoRow addArrangedSubview:[M3Chip chip:s[0] style:(M3ChipStyle)[s[1] integerValue]]];
+    UIView *fill = [UIView new];
+    [fill setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [gInfoRow addArrangedSubview:fill];
 }
 
 static void BuildUI(UIWindowScene *scene) {
@@ -366,33 +613,71 @@ static void BuildUI(UIWindowScene *scene) {
     gSwMain = [M3Switch new]; [gSwMain addTarget:act action:@selector(mainChanged:) forControlEvents:UIControlEventValueChanged];
     gSwRevive = [M3Switch new]; [gSwRevive addTarget:act action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMarks = [M3Switch new]; [gSwMarks addTarget:act action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwBlock = [M3Switch new]; [gSwBlock addTarget:act action:@selector(blockChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwLrc = [M3Switch new]; [gSwLrc addTarget:act action:@selector(lrcChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
+    gSwBlock.on = YMCBlockAnalytics(); gSwLrc.on = YMCLrclibEnabled();
     UILabel *section = Lbl(@"labelLarge", @"primary", @"Настройки");
+    UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Плеер");
+    UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
+
+    // сведения о подписи и версии
+    gInfoRow = [UIStackView new];
+    gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;
+
+    // таймер сна и скорость
+    gSleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
+    NSMutableArray *sleepChips = [NSMutableArray array], *speedChips = [NSMutableArray array];
+    UIStackView *sleepRow = ChipRow(@[@"15 мин", @"30 мин", @"60 мин", @"Выкл"], @[@15, @30, @60, @0], @selector(sleepTap:), sleepChips);
+    UILabel *speedLabel = Lbl(@"bodyLarge", @"onSurface", @"Скорость воспроизведения");
+    UIStackView *speedRow = ChipRow(@[@"0.75×", @"1×", @"1.25×", @"1.5×", @"2×"], @[@75, @100, @125, @150, @200], @selector(speedTap:), speedChips);
+    gSleepChips = sleepChips; gSpeedChips = speedChips;
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
     [hist addTarget:act action:@selector(openHistory) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *test = [M3Button button:@"Проверка" style:M3ButtonTonal symbol:@"checkmark.seal"];
+    [test addTarget:act action:@selector(selfTest) forControlEvents:UIControlEventTouchUpInside];
     M3Button *refresh = [M3Button button:@"Обновить" style:M3ButtonTonal symbol:@"arrow.clockwise"];
     [refresh addTarget:act action:@selector(refresh) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *likes = [M3Button button:@"Лайки в файл" style:M3ButtonOutlined symbol:nil];
+    [likes addTarget:act action:@selector(exportLikes) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *report = [M3Button button:@"О цензуре" style:M3ButtonOutlined symbol:@"flag"];
+    [report addTarget:act action:@selector(reportCensor) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *src = [M3Button button:@"Источник" style:M3ButtonOutlined symbol:@"link"];
+    [src addTarget:act action:@selector(listSource) forControlEvents:UIControlEventTouchUpInside];
     M3Button *logb = [M3Button button:@"Журнал" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *two = [[UIStackView alloc] initWithArrangedSubviews:@[refresh, logb]];
-    two.axis = UILayoutConstraintAxisHorizontal; two.distribution = UIStackViewDistributionFillEqually; two.spacing = 8;
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[hist, refresh, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    for (UIView *b in @[hist, test, refresh, likes, report, src, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
-    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard, section,
+    UIView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
+    UIView *swLrc = SwitchRow(@"Тексты с lrclib", @"Если текста нет у Яндекса. Отправляет название и исполнителя на lrclib.net", gSwLrc);
+    UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, logb);
+
+    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard, gInfoRow, section,
         SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain),
         SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive),
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks),
-        hist, two, chan]];
+        swBlock, swLrc,
+        playerSection, gSleepLabel, sleepRow, speedLabel, speedRow,
+        dataSection, hist, rowPair1, rowPair2, rowPair3, chan]];
     gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 4;
     [gStack setCustomSpacing:12 afterView:handleBox];
     [gStack setCustomSpacing:16 afterView:header];
-    [gStack setCustomSpacing:20 afterView:gStatusCard];
-    [gStack setCustomSpacing:12 afterView:gStack.arrangedSubviews[6]];
+    [gStack setCustomSpacing:12 afterView:gStatusCard];
+    [gStack setCustomSpacing:20 afterView:gInfoRow];
+    [gStack setCustomSpacing:20 afterView:swLrc];
+    [gStack setCustomSpacing:10 afterView:gSleepLabel];
+    [gStack setCustomSpacing:18 afterView:sleepRow];
+    [gStack setCustomSpacing:10 afterView:speedLabel];
+    [gStack setCustomSpacing:22 afterView:speedRow];
+    [gStack setCustomSpacing:12 afterView:dataSection];
     [gStack setCustomSpacing:8 afterView:hist];
+    [gStack setCustomSpacing:8 afterView:rowPair1];
+    [gStack setCustomSpacing:8 afterView:rowPair2];
+    [gStack setCustomSpacing:8 afterView:rowPair3];
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
     [NSLayoutConstraint activateConstraints:@[
@@ -431,10 +716,12 @@ static void Inspect(AVPlayerItem *item) {
 
 static IMP gOrigPlayerReplace, gOrigQueueReplace;
 static void hookPlayer(id self, SEL _cmd, AVPlayerItem *item) {
+    YMCPlayerRegister((AVPlayer *)self); YMCPlayerItemHook(item);
     ((void (*)(id, SEL, id))gOrigPlayerReplace)(self, _cmd, item);
     Inspect(item);
 }
 static void hookQueue(id self, SEL _cmd, AVPlayerItem *item) {
+    YMCPlayerRegister((AVPlayer *)self); YMCPlayerItemHook(item);
     ((void (*)(id, SEL, id))gOrigQueueReplace)(self, _cmd, item);
     Inspect(item);
 }
@@ -445,6 +732,7 @@ static void InstallPlayerHook(void) {
     if (m) gOrigPlayerReplace = method_setImplementation(m, (IMP)hookPlayer);
     Method q = class_getInstanceMethod([AVQueuePlayer class], sel);
     if (q && q != m && method_getImplementation(q) != (IMP)hookPlayer) gOrigQueueReplace = method_setImplementation(q, (IMP)hookQueue);
+    gPlayerHooked = (gOrigPlayerReplace != NULL);
     YMCLogExt([NSString stringWithFormat:@"перехват плеера: AVPlayer %@, AVQueuePlayer %@", gOrigPlayerReplace ? @"✓" : @"✗", gOrigQueueReplace ? @"✓" : @"(наследует)"]);
 }
 
@@ -452,7 +740,8 @@ static void InstallPlayerHook(void) {
 
 void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
-    if (!safeMode) InstallPlayerHook();
+    if (!safeMode) { InstallPlayerHook(); YMCInstallPlayHook(); }
+    [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ EnsureWindow(); });

@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "YMCRevive.h"
+#import "YMCExtras.h"
 #import "YMCUI.h"
 
 #pragma mark - помощники
@@ -527,5 +528,32 @@ NSData *YMCLyricsResponse(NSURL *url) {
     NSDictionary *res = @{@"invocationInfo": @{}, @"result": @{@"downloadUrl": download, @"lyricId": @0, @"externalLyricId": @"", @"writers": @[],
                                                               @"major": @{@"id": @0, @"name": @"YMcensure", @"prettyName": @"YMcensure"}}};
     YMCLogExt([NSString stringWithFormat:@"текст: трек %@, %@", tid, wantLrc ? @"LRC" : @"TEXT"]);
+    return [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+}
+
+#pragma mark - запасной источник текстов (lrclib.net)
+
+BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data) {
+    if (status != 200 || !data.length) return NO;
+    id j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    id res = [j isKindOfClass:[NSDictionary class]] ? j[@"result"] : nil;
+    id dl = [res isKindOfClass:[NSDictionary class]] ? res[@"downloadUrl"] : nil;
+    return [dl isKindOfClass:[NSString class]] && [dl length] > 0;
+}
+
+NSData *YMCLrclibResponse(NSURL *url) {
+    NSArray *c = [url.path componentsSeparatedByString:@"/"];
+    NSString *tid = c.count > 2 ? IdOf(c[2]) : @"";
+    NSDictionary *lr = YMCLrclibLyrics(tid);
+    if (!lr) return nil;
+    NSString *sync = lr[@"synced"], *plain = lr[@"plain"];
+    BOOL wantLrc = [[url.query uppercaseString] containsString:@"FORMAT=LRC"];
+    NSString *body = (wantLrc && sync.length) ? sync : (plain.length ? plain : LrcToText(sync));
+    if (!body.length) return nil;
+    NSMutableCharacterSet *ok = [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
+    [ok addCharactersInString:@"-_.~"];
+    NSString *download = [@"data:text/plain;charset=utf-8," stringByAppendingString:[body stringByAddingPercentEncodingWithAllowedCharacters:ok]];
+    NSDictionary *res = @{@"invocationInfo": @{}, @"result": @{@"downloadUrl": download, @"lyricId": @0, @"externalLyricId": @"", @"writers": @[],
+                                                              @"major": @{@"id": @0, @"name": @"lrclib", @"prettyName": @"lrclib.net"}}};
     return [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
 }

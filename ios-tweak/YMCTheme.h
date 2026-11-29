@@ -9,6 +9,7 @@ typedef NS_ENUM(NSInteger, M3ChipStyle) { M3ChipFilter, M3ChipFilterSelected, M3
 
 @interface M3Chip : UIView
 @property (nonatomic, copy) NSString *text;
+@property (nonatomic) BOOL noCheck;   // без галочки у выбранного
 @property (nonatomic) M3ChipStyle style;
 + (instancetype)chip:(NSString *)text style:(M3ChipStyle)style;
 @end

@@ -16,3 +16,6 @@ NSData *YMCReviveResponse(NSURL *url, NSInteger *status, NSData *data, NSURLRequ
 
 BOOL YMCIsLyricsURL(NSURL *url);
 NSData *YMCLyricsResponse(NSURL *url);       // nil — у трека нет текста в базе
+
+BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data);   // у Яндекса есть текст
+NSData *YMCLrclibResponse(NSURL *url);                      // запасной текст с lrclib; nil — нет

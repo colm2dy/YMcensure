@@ -16,11 +16,13 @@
 #import "YMCUI.h"
 #import "YMCHistory.h"
 #import "YMCRevive.h"
+#import "YMCExtras.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
-static NSString *const kListURL = @"https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json";
 static char kInternalKey;
+static NSInteger gApiSeen, gFileInfoSeen;
+static BOOL gKeychainOK, gGroupOK, gUrlGuardOK;
 
 #pragma mark - журнал
 
@@ -52,6 +54,13 @@ static void YMLog(NSString *fmt, ...) {
 
 void YMCLogExt(NSString *text) { YMLog(@"%@", text); }
 
+NSDictionary *YMCDiagnostics(void) {
+    return @{@"apiSeen": @(gApiSeen), @"fileInfoSeen": @(gFileInfoSeen),
+             @"keychain": @(gKeychainOK), @"group": @(gGroupOK), @"url": @(gUrlGuardOK)};
+}
+
+NSString *YMCAnyReplacementURL(void) { return [[YMCList shared] anyURL]; }
+
 #pragma mark - сеть без перехвата
 
 static NSURLSession *InternalSession(void) {
@@ -74,6 +83,7 @@ static NSURLSession *InternalSession(void) {
 + (instancetype)shared;
 - (void)start;
 - (void)refresh;
+- (NSString *)anyURL;
 - (NSString *)urlForTrack:(NSString *)tid;
 - (NSDictionary *)meta;
 @end
@@ -111,7 +121,7 @@ static NSURLSession *InternalSession(void) {
 }
 
 - (void)refresh {
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kListURL]
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:YMCListURL()]
                                                      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
     [[InternalSession() dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)resp statusCode] : 0;
@@ -143,6 +153,10 @@ static NSURLSession *InternalSession(void) {
         YMLog(@"список (%@): треков %lu", source, (unsigned long)[(NSDictionary *)obj count]);
         YMCNoteList((NSInteger)[(NSDictionary *)obj count], nil);
     });
+}
+
+- (NSString *)anyURL {
+    @synchronized (self) { return _map.allValues.firstObject; }
 }
 
 - (NSString *)urlForTrack:(NSString *)tid {
@@ -265,6 +279,7 @@ static void Scan(id node, int *count, BOOL doMark) {
                 if ([title isKindOfClass:[NSString class]]) {
                     NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
                     YMCHistoryNoteMeta(tid, clean, ArtistsOf(d), CoverOf(d));
+                    YMCSeenNote(tid, clean, ArtistsOf(d), [d[@"durationMs"] integerValue]);
                     if (doMark && YMCReplacementURL(tid) && ![title hasSuffix:kMarkSuffix]) {
                         d[@"title"] = [title stringByAppendingString:kMarkSuffix];
                         (*count)++;
@@ -339,6 +354,8 @@ static NSString *TrackIdFromURL(NSURL *u) {
     NSString *h = u.host.lowercaseString;
     if (!h.length) return NO;
     if (![h hasSuffix:@"yandex.net"] && ![h hasSuffix:@"yandex.ru"] && ![h hasSuffix:@"yandex.com"]) return NO;
+    if (YMCBlockAnalytics() && YMCIsAnalyticsHost(h)) return YES;
+    if ([h hasPrefix:@"api.music."]) __atomic_add_fetch(&gApiSeen, 1, __ATOMIC_RELAXED);
     // какие адреса вообще видим (без параметров), по разу — чтобы понять, как устроено приложение
     static NSMutableSet *seen; static dispatch_once_t o;
     dispatch_once(&o, ^{ seen = [NSMutableSet set]; });
@@ -357,6 +374,16 @@ static NSString *TrackIdFromURL(NSURL *u) {
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 
 - (void)startLoading {
+    NSURL *u0 = self.request.URL;
+    if (YMCBlockAnalytics() && YMCIsAnalyticsHost(u0.host)) {
+        YMCNoteBlocked();
+        NSHTTPURLResponse *r0 = [[NSHTTPURLResponse alloc] initWithURL:u0 statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Length": @"0"}];
+        [self.client URLProtocol:self didReceiveResponse:r0 cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocolDidFinishLoading:self];
+        return;
+    }
+    if ([u0.host.lowercaseString hasPrefix:@"api.music."]) YMCNoteApiRequest(self.request);
+    if ([u0.path.lowercaseString containsString:@"file-info"]) __atomic_add_fetch(&gFileInfoSeen, 1, __ATOMIC_RELAXED);
     NSURL *u = self.request.URL;
     if (YMCEnabled() && YMCReviveEnabled() && YMCIsLyricsURL(u)) {
         __weak YMCProtocol *w = self;
@@ -402,6 +429,11 @@ static NSString *TrackIdFromURL(NSURL *u) {
                 NSData *rv = YMCReviveResponse(url, &st, out, s2.request);
                 if (rv) out = rv;
             }
+            BOOL lrReplaced = NO;
+            if (YMCEnabled() && YMCLrclibEnabled() && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
+                NSData *lr = YMCLrclibResponse(url);
+                if (lr) { out = lr; st = 200; lrReplaced = YES; }
+            }
             if (st == 200 && out.length) {
                 NSData *re = Rewrite(out, url);
                 if (re) out = re;
@@ -417,6 +449,7 @@ static NSString *TrackIdFromURL(NSURL *u) {
                 hdr[ks] = hr.allHeaderFields[k];
             }
             hdr[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
+            if (lrReplaced) hdr[@"Content-Type"] = @"application/json; charset=utf-8";
             NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:st
                                                               HTTPVersion:@"HTTP/1.1" headerFields:hdr];
             [s2.client URLProtocol:s2 didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
@@ -565,6 +598,7 @@ static void InstallKeychainFix(void) {
         {"SecItemDelete", (void *)my_SecItemDelete, (void **)&orig_SecItemDelete},
     };
     int rc = rebind_symbols(rb, 4);
+    gKeychainOK = (rc == 0);
     YMLog(@"связка ключей: перехват %@ (rc=%d)", rc == 0 ? @"✓" : @"✗", rc);
 }
 
@@ -575,6 +609,7 @@ static void InstallCrashGuards(void) {
     if (a) gOrigInitFile = method_setImplementation(a, (IMP)new_initFile);
     Method b = class_getInstanceMethod([NSURL class], @selector(initFileURLWithPath:isDirectory:));
     if (b) gOrigInitFileDir = method_setImplementation(b, (IMP)new_initFileDir);
+    gGroupOK = (m != NULL); gUrlGuardOK = (a != NULL && b != NULL);
     YMLog(@"страховки от краша: group %@, url %@ %@", m ? @"✓" : @"✗", a ? @"✓" : @"✗", b ? @"✓" : @"✗");
     InstallKeychainFix();
 }

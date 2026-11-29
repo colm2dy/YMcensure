@@ -5,9 +5,10 @@ static UIColor *H(uint32_t h) {
 }
 
 UIColor *M3(NSString *role) {
-    static NSDictionary *map; static dispatch_once_t o;
+    static NSDictionary *dark, *light; static NSMutableDictionary *cache; static dispatch_once_t o;
     dispatch_once(&o, ^{
-        map = @{
+        cache = [NSMutableDictionary dictionary];
+        dark = @{
             @"surface": H(0x15130B), @"surfaceContainerLow": H(0x1E1B13), @"surfaceContainer": H(0x221F17),
             @"surfaceContainerHigh": H(0x2D2A21), @"surfaceContainerHighest": H(0x38342C),
             @"onSurface": H(0xE9E2D4), @"onSurfaceVariant": H(0xCDC6B4), @"outline": H(0x969080), @"outlineVariant": H(0x4B4739),
@@ -17,8 +18,29 @@ UIColor *M3(NSString *role) {
             @"warn": H(0xFFB77A), @"warnContainer": H(0x5C3A00), @"onWarnContainer": H(0xFFDDB5),
             @"error": H(0xFFB4AB), @"errorContainer": H(0x93000A), @"onErrorContainer": H(0xFFDAD6),
         };
+        light = @{
+            @"surface": H(0xFFF8EE), @"surfaceContainerLow": H(0xFAF3E5), @"surfaceContainer": H(0xF4EDDF),
+            @"surfaceContainerHigh": H(0xEEE7D9), @"surfaceContainerHighest": H(0xE8E1D4),
+            @"onSurface": H(0x1E1B13), @"onSurfaceVariant": H(0x4B4739), @"outline": H(0x7C7767), @"outlineVariant": H(0xCDC6B4),
+            @"primary": H(0x6D5E00), @"onPrimary": H(0xFFFFFF), @"primaryContainer": H(0xF9E076), @"onPrimaryContainer": H(0x211B00),
+            @"secondaryContainer": H(0xEFE2BB), @"onSecondaryContainer": H(0x211B00),
+            @"good": H(0x3A6A27), @"goodContainer": H(0xC2EFA8), @"onGoodContainer": H(0x042100),
+            @"warn": H(0x8B4F00), @"warnContainer": H(0xFFDDB5), @"onWarnContainer": H(0x2D1600),
+            @"error": H(0xBA1A1A), @"errorContainer": H(0xFFDAD6), @"onErrorContainer": H(0x410002),
+        };
     });
-    return map[role] ?: UIColor.magentaColor;
+    @synchronized (cache) {
+        UIColor *c = cache[role];
+        if (!c) {
+            UIColor *d = dark[role], *l = light[role];
+            if (!d || !l) return UIColor.magentaColor;
+            c = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+                return tc.userInterfaceStyle == UIUserInterfaceStyleLight ? l : d;
+            }];
+            cache[role] = c;
+        }
+        return c;
+    }
 }
 
 UIFont *M3Font(NSString *style) {
@@ -70,12 +92,17 @@ static void Haptic(void) {
     return self;
 }
 - (void)setText:(NSString *)t { _text = [t copy]; [self restyle]; }
+- (void)setNoCheck:(BOOL)n { _noCheck = n; [self restyle]; }
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    if (prev.userInterfaceStyle != self.traitCollection.userInterfaceStyle) [self restyle];
+}
 - (void)setStyle:(M3ChipStyle)s { _style = s; [self restyle]; }
 - (void)restyle {
     BOOL small = (_style == M3ChipGood || _style == M3ChipNeutral || _style == M3ChipError || _style == M3ChipBadge);
     _label.font = small ? M3Font(@"labelMedium") : M3Font(@"labelLarge");
     NSString *t = _text ?: @"";
-    if (_style == M3ChipFilterSelected) t = [@"✓ " stringByAppendingString:t];
+    if (_style == M3ChipFilterSelected && !_noCheck) t = [@"✓ " stringByAppendingString:t];
     _label.text = t;
     UIColor *bg = UIColor.clearColor, *fg = M3(@"onSurfaceVariant"), *border = nil;
     switch (_style) {
@@ -124,6 +151,10 @@ static void Haptic(void) {
     return self;
 }
 - (CGSize)intrinsicContentSize { return CGSizeMake(52, 32); }
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    if (prev.userInterfaceStyle != self.traitCollection.userInterfaceStyle) [self apply];
+}
 - (void)apply {
     if (_on) {
         _track.backgroundColor = M3(@"primary"); _track.layer.borderColor = M3(@"primary").CGColor;
@@ -188,4 +219,8 @@ static void Haptic(void) {
     return CGSizeMake(s.width + 40 + (_hasSymbol ? 8 : 0), 40);
 }
 - (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; self.alpha = h ? 0.72 : 1; }
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    if (_style == M3ButtonOutlined) self.layer.borderColor = M3(@"outline").CGColor;
+}
 @end
