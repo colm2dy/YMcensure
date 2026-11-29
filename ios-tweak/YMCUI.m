@@ -4,6 +4,7 @@
 #import "YMCUI.h"
 #import "YMCHistory.h"
 #import "YMCRevive.h"
+#import "YMCTheme.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
@@ -61,7 +62,7 @@ void YMCSetRefreshHandler(void (^handler)(void)) { gRefresh = [handler copy]; }
 
 static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate timeIntervalSinceNow] < 12; }
 
-#pragma mark - окно и вью
+#pragma mark - окно и вью (Material 3)
 
 @interface YMCWindow : UIWindow
 @end
@@ -82,109 +83,164 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 
 static YMCWindow *gWindow;
 static YMCRoot *gRoot;
-static UIView *gPill;
-static UILabel *gPillLabel, *gBadge;
-static UIView *gDot;
-static UIView *gPanel;
-static UILabel *gPanelStatus, *gPanelInfo;
-static UISwitch *gSwitch, *gMarksSwitch, *gReviveSwitch;
-static UIView *gStack;
+static UIView *gPill, *gDot;
+static UILabel *gPillLabel;
+static M3Chip *gBadge;
+static UIView *gScrim, *gSheet, *gStatusCard;
+static UIScrollView *gScroll;
+static UIStackView *gStack;
+static UILabel *gStatusTitle, *gStatusSub;
+static M3Switch *gSwMain, *gSwRevive, *gSwMarks;
+static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
 + (instancetype)shared;
 @end
 
-static UIColor *StatusColor(NSString **text) {
-    if (gSafeMode) { *text = @"безопасный режим"; return UIColor.systemRedColor; }
-    if (!YMCEnabled()) { *text = @"выключен"; return UIColor.systemGrayColor; }
-    if (gListCount <= 0) { *text = gListError ? @"нет списка" : @"загрузка списка…"; return UIColor.systemOrangeColor; }
-    *text = @"работает"; return UIColor.systemGreenColor;
+// 0 — работает, 1 — ждём список, 2 — безопасный режим, 3 — выключен
+static int StatusKind(NSString **word) {
+    if (gSafeMode) { *word = @"безопасный режим"; return 2; }
+    if (!YMCEnabled()) { *word = @"выключен"; return 3; }
+    if (gListCount <= 0) { *word = gListError ? @"нет списка" : @"загрузка…"; return 1; }
+    *word = @"работает"; return 0;
 }
+
+static UIColor *KindDot(int k) {
+    return k == 0 ? M3(@"good") : k == 1 ? M3(@"warn") : k == 2 ? M3(@"error") : M3(@"outline");
+}
+
+static void SetSheetOpen(BOOL open);
 
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
-    NSString *t; UIColor *c = StatusColor(&t);
-    gDot.backgroundColor = c;
-    gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", t];
+    NSString *word; int k = StatusKind(&word);
+    gDot.backgroundColor = KindDot(k);
+    gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
     BOOL badge = (gCurrentTid != nil) || (RecentSubstitution() && YMCEnabled() && !gSafeMode);
     gBadge.hidden = !badge;
-    CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 20)];
-    CGFloat x = 10;
-    gDot.frame = CGRectMake(x, 11, 8, 8); x += 14;
-    gPillLabel.frame = CGRectMake(x, 5, ls.width, 20); x += ls.width + 8;
+    CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
+    CGFloat x = 14;
+    gDot.frame = CGRectMake(x, 15, 10, 10); x += 18;
+    gPillLabel.frame = CGRectMake(x, 8, ceil(ls.width), 24); x += ceil(ls.width) + 10;
     if (badge) {
-        CGSize bs = [gBadge sizeThatFits:CGSizeMake(200, 18)];
-        gBadge.frame = CGRectMake(x, 6, bs.width + 12, 18); x += bs.width + 12 + 6;
-    } else x += 2;
-    CGPoint pos = CGPointMake(12, 0);
-    NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kPosKey];
+        CGSize bs = [gBadge sizeThatFits:CGSizeZero];
+        gBadge.frame = CGRectMake(x, 8, bs.width, 24); x += bs.width + 8;
+    } else x += 4;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
     CGRect b = gRoot.view.bounds;
-    CGFloat w = x, h = 30;
+    CGFloat w = x, h = 40;
+    CGPoint pos;
+    NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kPosKey];
     if (saved.count == 2) pos = CGPointMake([saved[0] doubleValue] * b.size.width, [saved[1] doubleValue] * b.size.height);
-    else pos = CGPointMake(12, si.top + 4);
+    else pos = CGPointMake(12, si.top + 6);
     pos.x = MAX(4, MIN(pos.x, b.size.width - w - 4));
     pos.y = MAX(si.top, MIN(pos.y, b.size.height - h - si.bottom));
     gPill.frame = CGRectMake(pos.x, pos.y, w, h);
 }
 
-static void LayoutPanel(void) {
-    if (!gPanel) return;
-    NSString *t; UIColor *c = StatusColor(&t);
-    gPanelStatus.text = [NSString stringWithFormat:@"● %@", t];
-    gPanelStatus.textColor = c;
-    gSwitch.on = YMCEnabled();
-    gMarksSwitch.on = YMCMarksEnabled();
-    gReviveSwitch.on = YMCReviveEnabled();
-    NSMutableString *s = [NSMutableString string];
-    if (gListCount > 0) {
-        NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss";
-        [s appendFormat:@"Список замен: %ld треков (обновлён %@)\n", (long)gListCount, gListDate ? [f stringFromDate:gListDate] : @"—"];
-    } else [s appendFormat:@"Список замен: не загружен%@\n", gListError ? [NSString stringWithFormat:@" (%@)", gListError] : @""];
-    [s appendFormat:@"Подмен звука за этот запуск: %ld\n", (long)gSubstituted];
-    if (gCurrentTid) [s appendFormat:@"Сейчас играет оригинал: трек %@\n", gCurrentTid];
-    else if (gLastTid) [s appendFormat:@"Последняя подмена: трек %@\n", gLastTid];
-    else [s appendString:@"Подмен пока не было: включите трек из списка\n"];
-    if (gSafeMode) [s appendString:@"Прошлый запуск упал, перехват отключён. Перезапустите приложение."];
-    gPanelInfo.text = [s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
-    CGFloat w = MIN(330, gRoot.view.bounds.size.width - 24);
-    CGSize sz = [gStack systemLayoutSizeFittingSize:CGSizeMake(w - 32, 0)
-                     withHorizontalFittingPriority:UILayoutPriorityRequired
-                           verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat x = MAX(12, MIN(gPill.frame.origin.x, gRoot.view.bounds.size.width - w - 12));
-    CGFloat y = CGRectGetMaxY(gPill.frame) + 8;
-    gPanel.frame = CGRectMake(x, y, w, sz.height + 32);
+static void LayoutSheet(void) {
+    if (!gSheet || !gRoot) return;
+    NSString *word; int k = StatusKind(&word);
+    UIColor *bg, *fg;
+    NSString *title, *sub;
+    NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss";
+    if (k == 0) {
+        bg = M3(@"goodContainer"); fg = M3(@"onGoodContainer");
+        title = @"Всё работает";
+        NSMutableString *s = [NSMutableString stringWithFormat:@"В базе %ld треков · обновлено %@\nПодмен за этот запуск: %ld", (long)gListCount, gListDate ? [f stringFromDate:gListDate] : @"—", (long)gSubstituted];
+        if (gCurrentTid) [s appendFormat:@"\nСейчас играет оригинал: трек %@", gCurrentTid];
+        else if (gLastTid) [s appendFormat:@"\nПоследняя подмена: трек %@", gLastTid];
+        else [s appendString:@"\nВключите трек из списка, чтобы проверить подмену"];
+        sub = s;
+    } else if (k == 1) {
+        bg = M3(@"warnContainer"); fg = M3(@"onWarnContainer");
+        title = gListError ? @"Список замен не загружен" : @"Загружаю список замен…";
+        sub = gListError ? [NSString stringWithFormat:@"Ошибка: %@. Проверьте сеть и нажмите «Обновить список».", gListError] : @"Это занимает несколько секунд.";
+    } else if (k == 2) {
+        bg = M3(@"errorContainer"); fg = M3(@"onErrorContainer");
+        title = @"Безопасный режим";
+        sub = @"Прошлый запуск закрылся с ошибкой, перехват отключён. Перезапустите приложение.";
+    } else {
+        bg = M3(@"surfaceContainerHighest"); fg = M3(@"onSurface");
+        title = @"Мод выключен";
+        sub = @"Подмена не работает, пока выключен переключатель «Подмена цензуры».";
+    }
+    gStatusCard.backgroundColor = bg;
+    gStatusTitle.text = title; gStatusTitle.textColor = fg;
+    gStatusSub.text = sub; gStatusSub.textColor = fg;
+    if (gSwMain.on != YMCEnabled()) [gSwMain setOn:YMCEnabled() animated:YES];
+    if (gSwRevive.on != YMCReviveEnabled()) [gSwRevive setOn:YMCReviveEnabled() animated:YES];
+    if (gSwMarks.on != YMCMarksEnabled()) [gSwMarks setOn:YMCMarksEnabled() animated:YES];
+
+    CGFloat w = gRoot.view.bounds.size.width, H = gRoot.view.bounds.size.height;
+    gScrim.frame = gRoot.view.bounds;
+    UIEdgeInsets si = gRoot.view.safeAreaInsets;
+    CGSize fit = [gStack systemLayoutSizeFittingSize:CGSizeMake(w - 48, 0)
+                       withHorizontalFittingPriority:UILayoutPriorityRequired
+                             verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat h = MIN(fit.height + 12 + 24 + si.bottom, H * 0.88);
+    gSheet.bounds = CGRectMake(0, 0, w, h);
+    gSheet.center = CGPointMake(w / 2, gSheetOpen ? H - h / 2 : H + h / 2);
+    gScroll.frame = gSheet.bounds;
+    gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
-static void Redraw(void) { LayoutPill(); LayoutPanel(); }
+static void Redraw(void) { LayoutPill(); LayoutSheet(); }
+
+static void SetSheetOpen(BOOL open) {
+    if (!gSheet || open == gSheetOpen) return;
+    if (open) {
+        gScrim.hidden = NO; gSheet.hidden = NO;
+        gSheetOpen = NO; LayoutSheet();                      // за экраном
+        gSheetOpen = YES;
+        gScrim.alpha = 0;
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            gScrim.alpha = 1;
+            LayoutSheet();
+        } completion:nil];
+    } else {
+        gSheetOpen = NO;
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            gScrim.alpha = 0;
+            LayoutSheet();
+        } completion:^(BOOL done) {
+            if (!gSheetOpen) { gScrim.hidden = YES; gSheet.hidden = YES; }
+        }];
+    }
+}
 
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
-- (void)togglePanel { gPanel.hidden = !gPanel.hidden; if (!gPanel.hidden) LayoutPanel(); }
-- (void)switchChanged:(UISwitch *)s {
+- (void)togglePanel { SetSheetOpen(!gSheetOpen); }
+- (void)closePanel { SetSheetOpen(NO); }
+- (void)mainChanged:(M3Switch *)s {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kEnabledKey];
     YMCLogExt(s.on ? @"подмена включена пользователем" : @"подмена выключена пользователем");
     Redraw();
 }
-- (void)marksChanged:(UISwitch *)s {
-    [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
-    YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
-}
-- (void)reviveChanged:(UISwitch *)s {
+- (void)reviveChanged:(M3Switch *)s {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kReviveKey];
     YMCLogExt(s.on ? @"возврат удалённых включён" : @"возврат удалённых выключен");
 }
+- (void)marksChanged:(M3Switch *)s {
+    [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
+    YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
+}
 - (void)openHistory { YMCShowHistory(gRoot); }
 - (void)openChannel {
-    NSURL *u = [NSURL URLWithString:@"https://t.me/censuregram"];
-    [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+    [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
-- (void)refresh { if (gRefresh) gRefresh(); YMCLogExt(@"ручное обновление списка"); }
+- (void)refresh {
+    if (gRefresh) gRefresh();
+    YMCLogExt(@"ручное обновление списка");
+    UIImpactFeedbackGenerator *g = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [g impactOccurred];
+}
 - (void)shareLog {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSURL *u = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"YMcensure.log"]];
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[u] applicationActivities:nil];
-    vc.popoverPresentationController.sourceView = gPanel;
+    vc.popoverPresentationController.sourceView = gSheet;
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
@@ -196,19 +252,41 @@ static void Redraw(void) { LayoutPill(); LayoutPanel(); }
         CGRect b = gRoot.view.bounds;
         [[NSUserDefaults standardUserDefaults] setObject:@[@(f.origin.x / b.size.width), @(f.origin.y / b.size.height)] forKey:kPosKey];
     }
-    LayoutPanel();
 }
 @end
 
-static UIButton *MakeButton(NSString *title, SEL sel) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    b.contentEdgeInsets = UIEdgeInsetsMake(8, 12, 8, 12);
-    b.backgroundColor = [UIColor.tertiarySystemFillColor colorWithAlphaComponent:0.6];
-    b.layer.cornerRadius = 10;
-    [b addTarget:[YMCActions shared] action:sel forControlEvents:UIControlEventTouchUpInside];
-    return b;
+static UILabel *Lbl(NSString *style, NSString *color, NSString *text) {
+    UILabel *l = [UILabel new];
+    l.font = M3Font(style); l.textColor = M3(color); l.text = text; l.numberOfLines = 0;
+    return l;
+}
+
+// строка настройки: заголовок, пояснение и переключатель справа
+static UIView *SwitchRow(NSString *headline, NSString *supporting, M3Switch *sw) {
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[Lbl(@"bodyLarge", @"onSurface", headline), Lbl(@"bodyMedium", @"onSurfaceVariant", supporting)]];
+    text.axis = UILayoutConstraintAxisVertical; text.spacing = 2;
+    [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[text, sw]];
+    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.spacing = 16;
+    row.layoutMargins = UIEdgeInsetsMake(10, 0, 10, 0); row.layoutMarginsRelativeArrangement = YES;
+    [sw.widthAnchor constraintEqualToConstant:52].active = YES;
+    [sw.heightAnchor constraintEqualToConstant:32].active = YES;
+    return row;
+}
+
+static UIView *CardWith(UIView *content, UIEdgeInsets in, CGFloat radius) {
+    UIView *card = [UIView new];
+    card.layer.cornerRadius = radius;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:in.left],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-in.right],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:in.top],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-in.bottom],
+    ]];
+    return card;
 }
 
 static void BuildUI(UIWindowScene *scene) {
@@ -220,64 +298,110 @@ static void BuildUI(UIWindowScene *scene) {
     gRoot.onLayout = ^{ Redraw(); };
     gWindow.rootViewController = gRoot;
     gWindow.hidden = NO;
+    YMCActions *act = [YMCActions shared];
 
-    // плашка
-    UIVisualEffectView *pill = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial]];
-    pill.layer.cornerRadius = 15; pill.clipsToBounds = YES;
-    gPill = pill;
-    gDot = [UIView new]; gDot.layer.cornerRadius = 4;
-    gPillLabel = [UILabel new]; gPillLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold]; gPillLabel.textColor = UIColor.labelColor;
-    gBadge = [UILabel new]; gBadge.text = @"✓ оригинал"; gBadge.textAlignment = NSTextAlignmentCenter;
-    gBadge.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold]; gBadge.textColor = UIColor.whiteColor;
-    gBadge.backgroundColor = UIColor.systemGreenColor; gBadge.layer.cornerRadius = 9; gBadge.clipsToBounds = YES; gBadge.hidden = YES;
-    for (UIView *v in @[gDot, gPillLabel, gBadge]) [pill.contentView addSubview:v];
-    [gRoot.view addSubview:pill];
-    [pill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[YMCActions shared] action:@selector(togglePanel)]];
-    [pill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:[YMCActions shared] action:@selector(pan:)]];
+    // плашка статуса (парящий элемент, уровень 3)
+    gPill = [UIView new];
+    gPill.backgroundColor = M3(@"surfaceContainerHigh");
+    gPill.layer.cornerRadius = 20;
+    M3Elevate(gPill, 3);
+    gDot = [UIView new]; gDot.layer.cornerRadius = 5;
+    gPillLabel = [UILabel new]; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
+    gBadge = [M3Chip chip:@"✓ оригинал" style:M3ChipBadge]; gBadge.hidden = YES;
+    for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill addSubview:v];
+    [gRoot.view addSubview:gPill];
+    [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(togglePanel)]];
+    [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
 
-    // панель настроек
-    UIVisualEffectView *panel = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
-    panel.layer.cornerRadius = 18; panel.clipsToBounds = YES; panel.hidden = YES;
-    gPanel = panel;
-    UILabel *title = [UILabel new]; title.text = @"YMcensure"; title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
-    UILabel *author = [UILabel new]; author.text = @"by t.me/censuregram";
-    author.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; author.textColor = UIColor.systemBlueColor;
-    author.userInteractionEnabled = YES;
-    [author addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[YMCActions shared] action:@selector(openChannel)]];
-    gPanelStatus = [UILabel new]; gPanelStatus.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    UILabel *swl = [UILabel new]; swl.text = @"Подмена цензуры"; swl.font = [UIFont systemFontOfSize:16];
-    gSwitch = [UISwitch new];
-    [gSwitch addTarget:[YMCActions shared] action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[swl, gSwitch]];
-    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.distribution = UIStackViewDistributionEqualSpacing;
-    UILabel *mkl = [UILabel new]; mkl.text = @"Метка ✓ у подменённых"; mkl.font = [UIFont systemFontOfSize:16];
-    gMarksSwitch = [UISwitch new];
-    [gMarksSwitch addTarget:[YMCActions shared] action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[mkl, gMarksSwitch]];
-    row2.axis = UILayoutConstraintAxisHorizontal; row2.alignment = UIStackViewAlignmentCenter; row2.distribution = UIStackViewDistributionEqualSpacing;
-    UILabel *rvl = [UILabel new]; rvl.text = @"Вернуть удалённые треки"; rvl.font = [UIFont systemFontOfSize:16];
-    gReviveSwitch = [UISwitch new];
-    [gReviveSwitch addTarget:[YMCActions shared] action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
-    UIStackView *row3 = [[UIStackView alloc] initWithArrangedSubviews:@[rvl, gReviveSwitch]];
-    row3.axis = UILayoutConstraintAxisHorizontal; row3.alignment = UIStackViewAlignmentCenter; row3.distribution = UIStackViewDistributionEqualSpacing;
-    gPanelInfo = [UILabel new]; gPanelInfo.numberOfLines = 0; gPanelInfo.font = [UIFont systemFontOfSize:13]; gPanelInfo.textColor = UIColor.secondaryLabelColor;
-    UIButton *b0 = MakeButton(@"История и статистика", @selector(openHistory));
-    b0.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.25];
-    UIButton *b1 = MakeButton(@"Обновить список", @selector(refresh));
-    UIButton *b2 = MakeButton(@"Поделиться журналом", @selector(shareLog));
-    UIButton *b4 = MakeButton(@"Канал автора · t.me/censuregram", @selector(openChannel));
-    UIButton *b3 = MakeButton(@"Свернуть", @selector(togglePanel));
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, row2, row3, gPanelInfo, b0, b1, b2, b4, b3]];
-    stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    gStack = stack;
-    [panel.contentView addSubview:stack];
+    // затемнение и нижний лист
+    gScrim = [UIView new]; gScrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.42]; gScrim.hidden = YES;
+    [gScrim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(closePanel)]];
+    [gRoot.view addSubview:gScrim];
+
+    gSheet = [UIView new];
+    gSheet.backgroundColor = M3(@"surfaceContainerLow");
+    gSheet.layer.cornerRadius = 28;
+    gSheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    gSheet.hidden = YES;
+    gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = NO;
+    [gSheet addSubview:gScroll];
+    [gRoot.view addSubview:gSheet];
+
+    // ручка листа
+    UIView *handle = [UIView new]; handle.backgroundColor = M3(@"outlineVariant"); handle.layer.cornerRadius = 2;
+    UIView *handleBox = [UIView new]; handle.translatesAutoresizingMaskIntoConstraints = NO; [handleBox addSubview:handle];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:panel.contentView.leadingAnchor constant:16],
-        [stack.trailingAnchor constraintEqualToAnchor:panel.contentView.trailingAnchor constant:-16],
-        [stack.topAnchor constraintEqualToAnchor:panel.contentView.topAnchor constant:16],
+        [handle.widthAnchor constraintEqualToConstant:32], [handle.heightAnchor constraintEqualToConstant:4],
+        [handle.centerXAnchor constraintEqualToAnchor:handleBox.centerXAnchor], [handle.centerYAnchor constraintEqualToAnchor:handleBox.centerYAnchor],
+        [handleBox.heightAnchor constraintEqualToConstant:20],
     ]];
-    [gRoot.view addSubview:panel];
+
+    // шапка: название, автор, закрыть
+    UIButton *author = [UIButton buttonWithType:UIButtonTypeCustom];
+    [author setTitle:@"by t.me/censuregram" forState:UIControlStateNormal];
+    [author setTitleColor:M3(@"primary") forState:UIControlStateNormal];
+    author.titleLabel.font = M3Font(@"labelLarge");
+    author.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [author addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[Lbl(@"headlineSmall", @"onSurface", @"YMcensure"), author]];
+    titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    close.tintColor = M3(@"onSurfaceVariant");
+    close.backgroundColor = M3(@"surfaceContainerHighest"); close.layer.cornerRadius = 20;
+    [close addTarget:act action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+    [close.widthAnchor constraintEqualToConstant:40].active = YES;
+    [close.heightAnchor constraintEqualToConstant:40].active = YES;
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titles, close]];
+    header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
+
+    // карточка статуса
+    gStatusTitle = Lbl(@"titleMedium", @"onSurface", @"");
+    gStatusSub = Lbl(@"bodyMedium", @"onSurface", @"");
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub]];
+    st.axis = UILayoutConstraintAxisVertical; st.spacing = 6;
+    gStatusCard = CardWith(st, UIEdgeInsetsMake(16, 20, 16, 20), 20);
+
+    // настройки
+    gSwMain = [M3Switch new]; [gSwMain addTarget:act action:@selector(mainChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwRevive = [M3Switch new]; [gSwRevive addTarget:act action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwMarks = [M3Switch new]; [gSwMarks addTarget:act action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
+    UILabel *section = Lbl(@"labelLarge", @"primary", @"Настройки");
+
+    // действия
+    M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
+    [hist addTarget:act action:@selector(openHistory) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *refresh = [M3Button button:@"Обновить" style:M3ButtonTonal symbol:@"arrow.clockwise"];
+    [refresh addTarget:act action:@selector(refresh) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *logb = [M3Button button:@"Журнал" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
+    [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *two = [[UIStackView alloc] initWithArrangedSubviews:@[refresh, logb]];
+    two.axis = UILayoutConstraintAxisHorizontal; two.distribution = UIStackViewDistributionFillEqually; two.spacing = 8;
+    M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
+    [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *b in @[hist, refresh, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+
+    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard, section,
+        SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain),
+        SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive),
+        SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks),
+        hist, two, chan]];
+    gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 4;
+    [gStack setCustomSpacing:12 afterView:handleBox];
+    [gStack setCustomSpacing:16 afterView:header];
+    [gStack setCustomSpacing:20 afterView:gStatusCard];
+    [gStack setCustomSpacing:12 afterView:gStack.arrangedSubviews[6]];
+    [gStack setCustomSpacing:8 afterView:hist];
+    gStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [gScroll addSubview:gStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [gStack.leadingAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.leadingAnchor constant:24],
+        [gStack.trailingAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.trailingAnchor constant:-24],
+        [gStack.topAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.topAnchor constant:12],
+        [gStack.bottomAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.bottomAnchor constant:-24],
+        [gStack.widthAnchor constraintEqualToAnchor:gScroll.frameLayoutGuide.widthAnchor constant:-48],
+    ]];
     Redraw();
     YMCLogExt(@"интерфейс: плашка показана");
 }
