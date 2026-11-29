@@ -3,8 +3,10 @@
 #import <objc/runtime.h>
 #import "YMCUI.h"
 #import "YMCHistory.h"
+#import "YMCRevive.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
+static NSString *const kReviveKey = @"ymc_revive";
 static NSString *const kMarksKey = @"ymc_marks";
 static NSString *const kPosKey = @"ymc_pill_pos";
 
@@ -22,6 +24,11 @@ static void (^gRefresh)(void);
 
 BOOL YMCEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kEnabledKey];
+    return v ? [v boolValue] : YES;
+}
+
+BOOL YMCReviveEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kReviveKey];
     return v ? [v boolValue] : YES;
 }
 
@@ -80,7 +87,7 @@ static UILabel *gPillLabel, *gBadge;
 static UIView *gDot;
 static UIView *gPanel;
 static UILabel *gPanelStatus, *gPanelInfo;
-static UISwitch *gSwitch, *gMarksSwitch;
+static UISwitch *gSwitch, *gMarksSwitch, *gReviveSwitch;
 static UIView *gStack;
 
 @interface YMCActions : NSObject
@@ -128,6 +135,7 @@ static void LayoutPanel(void) {
     gPanelStatus.textColor = c;
     gSwitch.on = YMCEnabled();
     gMarksSwitch.on = YMCMarksEnabled();
+    gReviveSwitch.on = YMCReviveEnabled();
     NSMutableString *s = [NSMutableString string];
     if (gListCount > 0) {
         NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss";
@@ -161,6 +169,10 @@ static void Redraw(void) { LayoutPill(); LayoutPanel(); }
 - (void)marksChanged:(UISwitch *)s {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
     YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
+}
+- (void)reviveChanged:(UISwitch *)s {
+    [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kReviveKey];
+    YMCLogExt(s.on ? @"возврат удалённых включён" : @"возврат удалённых выключен");
 }
 - (void)openHistory { YMCShowHistory(gRoot); }
 - (void)openChannel {
@@ -243,6 +255,11 @@ static void BuildUI(UIWindowScene *scene) {
     [gMarksSwitch addTarget:[YMCActions shared] action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
     UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[mkl, gMarksSwitch]];
     row2.axis = UILayoutConstraintAxisHorizontal; row2.alignment = UIStackViewAlignmentCenter; row2.distribution = UIStackViewDistributionEqualSpacing;
+    UILabel *rvl = [UILabel new]; rvl.text = @"Вернуть удалённые треки"; rvl.font = [UIFont systemFontOfSize:16];
+    gReviveSwitch = [UISwitch new];
+    [gReviveSwitch addTarget:[YMCActions shared] action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
+    UIStackView *row3 = [[UIStackView alloc] initWithArrangedSubviews:@[rvl, gReviveSwitch]];
+    row3.axis = UILayoutConstraintAxisHorizontal; row3.alignment = UIStackViewAlignmentCenter; row3.distribution = UIStackViewDistributionEqualSpacing;
     gPanelInfo = [UILabel new]; gPanelInfo.numberOfLines = 0; gPanelInfo.font = [UIFont systemFontOfSize:13]; gPanelInfo.textColor = UIColor.secondaryLabelColor;
     UIButton *b0 = MakeButton(@"История и статистика", @selector(openHistory));
     b0.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.25];
@@ -250,7 +267,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIButton *b2 = MakeButton(@"Поделиться журналом", @selector(shareLog));
     UIButton *b4 = MakeButton(@"Канал автора · t.me/censuregram", @selector(openChannel));
     UIButton *b3 = MakeButton(@"Свернуть", @selector(togglePanel));
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, row2, gPanelInfo, b0, b1, b2, b4, b3]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, author, gPanelStatus, row, row2, row3, gPanelInfo, b0, b1, b2, b4, b3]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     gStack = stack;

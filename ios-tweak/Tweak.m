@@ -15,6 +15,7 @@
 #include "fishhook.h"
 #import "YMCUI.h"
 #import "YMCHistory.h"
+#import "YMCRevive.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
@@ -50,6 +51,8 @@ static void YMLog(NSString *fmt, ...) {
 }
 
 void YMCLogExt(NSString *text) { YMLog(@"%@", text); }
+NSDictionary *YMCMeta(void) { return [[YMCList shared] meta]; }
+NSString *YMCReplacementURL(NSString *tid) { return [[YMCList shared] urlForTrack:tid]; }
 
 #pragma mark - сеть без перехвата
 
@@ -74,10 +77,12 @@ static NSURLSession *InternalSession(void) {
 - (void)start;
 - (void)refresh;
 - (NSString *)urlForTrack:(NSString *)tid;
+- (NSDictionary *)meta;
 @end
 
 @implementation YMCList {
     NSDictionary<NSString *, NSString *> *_map;
+    NSDictionary *_meta;
     JSContext *_ctx;
     dispatch_queue_t _q;
     NSString *_cachePath;
@@ -129,11 +134,14 @@ static NSURLSession *InternalSession(void) {
             [self->_ctx evaluateScript:[NSString stringWithUTF8String:kYMCParseJS]];
         }
         self->_ctx[@"__ymcText"] = text;
-        NSString *json = [[self->_ctx evaluateScript:@"__ymcReplacements(__ymcText)"] toString];
+        [self->_ctx evaluateScript:@"function __ymcBoth(t){var p=parseListV2(JSON.parse(t));var o={};for(var k in p.replacements)o[k]=p.replacements[k].url;return JSON.stringify({r:o,m:p.meta});}"];
+        NSString *json = [[self->_ctx evaluateScript:@"__ymcBoth(__ymcText)"] toString];
         NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
-        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id both = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id obj = [both isKindOfClass:[NSDictionary class]] ? both[@"r"] : nil;
         if (![obj isKindOfClass:[NSDictionary class]]) { YMLog(@"список: не разобрался"); return; }
-        @synchronized (self) { self->_map = obj; }
+        id meta = both[@"m"];
+        @synchronized (self) { self->_map = obj; self->_meta = [meta isKindOfClass:[NSDictionary class]] ? meta : @{}; }
         YMLog(@"список (%@): треков %lu", source, (unsigned long)[(NSDictionary *)obj count]);
         YMCNoteList((NSInteger)[(NSDictionary *)obj count], nil);
     });
@@ -141,6 +149,9 @@ static NSURLSession *InternalSession(void) {
 
 - (NSString *)urlForTrack:(NSString *)tid {
     @synchronized (self) { return _map[tid]; }
+}
+- (NSDictionary *)meta {
+    @synchronized (self) { return _meta ?: @{}; }
 }
 @end
 
@@ -236,18 +247,29 @@ static void Scan(id node, int *count, BOOL doMark) {
     if ([node isKindOfClass:[NSMutableDictionary class]]) {
         NSMutableDictionary *d = node;
         id idv = d[@"id"]; id title = d[@"title"];
-        if (title && [title isKindOfClass:[NSString class]] && idv) {
-            NSString *tid = [idv isKindOfClass:[NSString class]] ? idv : ([idv isKindOfClass:[NSNumber class]] ? [idv stringValue] : nil);
+        NSString *tid = nil;
+        if (idv) {
+            tid = [idv isKindOfClass:[NSString class]] ? idv : ([idv isKindOfClass:[NSNumber class]] ? [idv stringValue] : nil);
             NSRange colon = [tid rangeOfString:@":"];
             if (colon.location != NSNotFound) tid = [tid substringToIndex:colon.location];
-            BOOL looksLikeTrack = d[@"durationMs"] || d[@"albums"] || d[@"artists"] || d[@"realId"] || d[@"storageDir"];
-            if (tid && looksLikeTrack) {
-                NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
-                YMCHistoryNoteMeta(tid, clean, ArtistsOf(d), CoverOf(d));
-                if (doMark && [[YMCList shared] urlForTrack:tid] && ![title hasSuffix:kMarkSuffix]) {
-                    d[@"title"] = [title stringByAppendingString:kMarkSuffix];
-                    (*count)++;
+        }
+        if (tid.length) {
+            BOOL hasTitle = [title isKindOfClass:[NSString class]];
+            BOOL looksLikeTrack = hasTitle && (d[@"durationMs"] || d[@"albums"] || d[@"artists"] || d[@"realId"] || d[@"storageDir"]);
+            BOOL stubTrack = !hasTitle && d[@"error"] && (YMCReplacementURL(tid) || YMCHasTrackMeta(tid));
+            if (looksLikeTrack || stubTrack) {
+                if (YMCReviveEnabled() && YMCFixTrack(d, tid)) { (*count)++; title = d[@"title"]; }
+                title = d[@"title"];
+                if ([title isKindOfClass:[NSString class]]) {
+                    NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
+                    YMCHistoryNoteMeta(tid, clean, ArtistsOf(d), CoverOf(d));
+                    if (doMark && YMCReplacementURL(tid) && ![title hasSuffix:kMarkSuffix]) {
+                        d[@"title"] = [title stringByAppendingString:kMarkSuffix];
+                        (*count)++;
+                    }
                 }
+            } else if (!hasTitle && d[@"error"] && YMCReviveEnabled() && YMCFixAlbumStub(d)) {
+                (*count)++;
             }
         }
         for (id k in [d allKeys]) Scan(d[k], count, doMark);
@@ -333,6 +355,26 @@ static NSString *TrackIdFromURL(NSURL *u) {
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 
 - (void)startLoading {
+    NSURL *u = self.request.URL;
+    if (YMCEnabled() && YMCReviveEnabled() && YMCIsLyricsURL(u)) {
+        __weak YMCProtocol *w = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            YMCProtocol *s = w;
+            if (!s) return;
+            NSData *body = YMCLyricsResponse(u);
+            if (!body) { [s startUpstream]; return; }
+            NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:200 HTTPVersion:@"HTTP/1.1"
+                headerFields:@{@"Content-Type": @"application/json; charset=utf-8", @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]}];
+            [s.client URLProtocol:s didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [s.client URLProtocol:s didLoadData:body];
+            [s.client URLProtocolDidFinishLoading:s];
+        });
+        return;
+    }
+    [self startUpstream];
+}
+
+- (void)startUpstream {
     NSMutableURLRequest *req = [self.request mutableCopy];
     [NSURLProtocol setProperty:@YES forKey:kHandled inRequest:req];
     [req setValue:nil forHTTPHeaderField:@"Accept-Encoding"]; // сжатие снимет сама сессия
@@ -346,28 +388,39 @@ static NSString *TrackIdFromURL(NSURL *u) {
             [s.client URLProtocol:s didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];
             return;
         }
-        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
-        NSData *out = data ?: [NSData data];
-        if (hr.statusCode == 200 && data.length) {
-            NSData *re = Rewrite(data, s.request.URL);
-            if (re) out = re;
-        } else {
-            YMLog(@"%@: HTTP %ld", s.request.URL.path, (long)hr.statusCode);
-            if ([s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
-        }
-        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
-        for (id k in hr.allHeaderFields) {
-            NSString *ks = [k description];
-            if ([ks caseInsensitiveCompare:@"Content-Encoding"] == NSOrderedSame ||
-                [ks caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
-            hdr[ks] = hr.allHeaderFields[k];
-        }
-        hdr[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
-        NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:s.request.URL statusCode:hr.statusCode
-                                                          HTTPVersion:@"HTTP/1.1" headerFields:hdr];
-        [s.client URLProtocol:s didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [s.client URLProtocol:s didLoadData:out];
-        [s.client URLProtocolDidFinishLoading:s];
+        // дальше — на отдельной очереди: возврату удалённых треков нужны свои запросы к API
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            YMCProtocol *s2 = w;
+            if (!s2) return;
+            NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
+            NSURL *url = s2.request.URL;
+            NSInteger st = hr.statusCode;
+            NSData *out = data ?: [NSData data];
+            if (YMCEnabled() && YMCReviveEnabled()) {
+                NSData *rv = YMCReviveResponse(url, &st, out, s2.request);
+                if (rv) out = rv;
+            }
+            if (st == 200 && out.length) {
+                NSData *re = Rewrite(out, url);
+                if (re) out = re;
+            } else {
+                YMLog(@"%@: HTTP %ld", url.path, (long)st);
+                if ([url.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(url), YMCStatusError);
+            }
+            NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
+            for (id k in hr.allHeaderFields) {
+                NSString *ks = [k description];
+                if ([ks caseInsensitiveCompare:@"Content-Encoding"] == NSOrderedSame ||
+                    [ks caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
+                hdr[ks] = hr.allHeaderFields[k];
+            }
+            hdr[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)out.length];
+            NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:st
+                                                              HTTPVersion:@"HTTP/1.1" headerFields:hdr];
+            [s2.client URLProtocol:s2 didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [s2.client URLProtocol:s2 didLoadData:out];
+            [s2.client URLProtocolDidFinishLoading:s2];
+        });
     }];
     [_task resume];
 }
@@ -526,7 +579,7 @@ static void InstallCrashGuards(void) {
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v9 (by t.me/censuregram) загружен, pid %d", getpid());
+        YMLog(@"=== YMcensure v10 (by t.me/censuregram) загружен, pid %d", getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз

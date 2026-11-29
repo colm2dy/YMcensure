@@ -1,0 +1,18 @@
+// Возврат удалённых треков и альбомов из базы + тексты песен.
+#import <Foundation/Foundation.h>
+
+// реализованы в Tweak.m (данные базы)
+NSDictionary *YMCMeta(void);                 // { tracks, albums, artists, insertions, trackAlbums }
+NSString *YMCReplacementURL(NSString *tid);
+
+BOOL YMCReviveEnabled(void);                 // реализовано в YMCUI.m
+
+BOOL YMCFixTrack(NSMutableDictionary *dto, NSString *tid);   // YES, если что-то изменили
+BOOL YMCFixAlbumStub(NSMutableDictionary *dto);
+BOOL YMCHasTrackMeta(NSString *tid);
+
+// nil — ответ не менять. status может стать 200, если ответ собран нами.
+NSData *YMCReviveResponse(NSURL *url, NSInteger *status, NSData *data, NSURLRequest *req);
+
+BOOL YMCIsLyricsURL(NSURL *url);
+NSData *YMCLyricsResponse(NSURL *url);       // nil — у трека нет текста в базе
