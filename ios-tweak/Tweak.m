@@ -59,7 +59,6 @@ NSDictionary *YMCDiagnostics(void) {
              @"keychain": @(gKeychainOK), @"group": @(gGroupOK), @"url": @(gUrlGuardOK)};
 }
 
-NSString *YMCAnyReplacementURL(void) { return [[YMCList shared] anyURL]; }
 
 #pragma mark - сеть без перехвата
 
@@ -166,6 +165,8 @@ static NSURLSession *InternalSession(void) {
     @synchronized (self) { return _meta ?: @{}; }
 }
 @end
+
+NSString *YMCAnyReplacementURL(void) { return [[YMCList shared] anyURL]; }
 
 NSDictionary *YMCMeta(void) { return [[YMCList shared] meta]; }
 NSString *YMCReplacementURL(NSString *tid) { return [[YMCList shared] urlForTrack:tid]; }
