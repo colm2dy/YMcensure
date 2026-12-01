@@ -48,6 +48,14 @@ NSString *YMCDefaultListURL(void);
 NSString *YMCListURL(void);
 void YMCSetListURL(NSString *url);             // пусто — по умолчанию
 
+// дополнительный список (добавляется к основному) и свои подмены
+NSString *YMCExtraListURL(void);
+void YMCSetExtraListURL(NSString *url);        // пусто — выключить
+NSString *YMCUserSubURL(NSString *tid);
+BOOL YMCUserSubSet(NSString *tid, NSString *url);   // NO — неверный id или адрес
+void YMCUserSubsClear(void);
+NSInteger YMCUserSubsCount(void);
+
 // сообщение о цензуре и проверка адреса
 NSString *YMCCensorReportText(void);           // nil — сейчас ничего не играет
 NSInteger YMCHeadStatus(NSString *url);        // синхронно, 0 — нет ответа

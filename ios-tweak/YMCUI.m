@@ -228,6 +228,12 @@ static UITextField *gDlgField;
 static void (^gDlgHandler)(NSInteger);
 static UIWindow *gPrevKey;
 
+static UITextField *FindField(UIView *v) {
+    if ([v isKindOfClass:[UITextField class]]) return (UITextField *)v;
+    for (UIView *s in v.subviews) { UITextField *f = FindField(s); if (f) return f; }
+    return nil;
+}
+
 static void DismissDialog(void) {
     UIView *d = gDlg; gDlg = nil;
     if (gPrevKey) { [gPrevKey makeKeyWindow]; gPrevKey = nil; }
@@ -239,7 +245,7 @@ static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArr
     if (!gRoot) return;
     DismissDialog();
     gDlgHandler = [handler copy];
-    gDlgField = [accessory isKindOfClass:[UITextField class]] ? (UITextField *)accessory : nil;
+    gDlgField = accessory ? FindField(accessory) : nil;
 
     UIView *scrim = [[UIView alloc] initWithFrame:gRoot.view.bounds];
     scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -410,26 +416,62 @@ static void Haptic(void) {
     vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(gRoot.view.bounds), CGRectGetMidY(gRoot.view.bounds), 1, 1);
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
-- (void)listSource {
+static UITextField *Field(NSString *text, NSString *placeholder, UIKeyboardType kb) {
     UITextField *tf = [UITextField new];
-    tf.text = YMCListURL();
+    tf.text = text;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder attributes:@{NSForegroundColorAttributeName: M3(@"onSurfaceVariant")}];
     tf.font = M3Font(@"bodyMedium"); tf.textColor = M3(@"onSurface");
     tf.backgroundColor = M3(@"surfaceContainerHighest");
     tf.layer.cornerRadius = 12;
     tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 10)]; tf.leftViewMode = UITextFieldViewModeAlways;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo;
-    tf.keyboardType = UIKeyboardTypeURL; tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.keyboardType = kb; tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     [tf.heightAnchor constraintEqualToConstant:48].active = YES;
-    ShowDialog(@"Источник списка", @"Адрес JSON со списком замен (только https). Нужен, если стандартный источник недоступен.", tf, @[@"Отмена", @"Стандартный", @"Сохранить"], ^(NSInteger i) {
-        if (i == 1) { YMCSetListURL(nil); if (gRefresh) gRefresh(); return; }
+    return tf;
+}
+
+static UIStackView *FieldStack(NSArray<UIView *> *fields) {
+    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:fields];
+    s.axis = UILayoutConstraintAxisVertical; s.spacing = 10;
+    return s;
+}
+
+- (void)listSource {
+    UITextField *main = Field(YMCListURL(), @"Основной список (https)", UIKeyboardTypeURL);
+    UITextField *extra = Field(YMCExtraListURL(), @"Дополнительный список (необязательно)", UIKeyboardTypeURL);
+    ShowDialog(@"Источники списка", @"Основной заменяет стандартный. Дополнительный добавляется к нему: удобно для своей базы замен в таком же формате.", FieldStack(@[main, extra]), @[@"Отмена", @"Сбросить", @"Сохранить"], ^(NSInteger i) {
+        if (i == 1) { YMCSetListURL(nil); YMCSetExtraListURL(nil); if (gRefresh) gRefresh(); return; }
         if (i != 2) return;
-        NSString *v = [tf.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (v.length && ![v hasPrefix:@"https://"]) {
-            ShowDialog(@"Неверный адрес", @"Адрес должен начинаться с https://", nil, @[@"OK"], nil);
+        NSString *m = [main.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *e = [extra.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ((m.length && ![m hasPrefix:@"https://"]) || (e.length && ![e hasPrefix:@"https://"])) {
+            ShowDialog(@"Неверный адрес", @"Адреса должны начинаться с https://", nil, @[@"OK"], nil);
             return;
         }
-        YMCSetListURL(v);
+        YMCSetListURL(m); YMCSetExtraListURL(e);
         if (gRefresh) gRefresh();
+    });
+}
+- (void)userSubs {
+    NSString *tid = YMCSeenIdForNowPlaying();
+    UITextField *idf = Field(tid ?: @"", @"ID трека (число из ссылки на трек)", UIKeyboardTypeNumberPad);
+    UITextField *urlf = Field(@"", @"Ссылка на оригинал: https://…/файл.mp3", UIKeyboardTypeURL);
+    NSString *body = [NSString stringWithFormat:@"Своих подмен: %ld. Для играющего трека ID подставлен сам. Нужна прямая https-ссылка на файл с оригиналом (mp3, m4a или flac).%@",
+                      (long)YMCUserSubsCount(), tid ? @"" : @" Включите трек, чтобы ID подставился."];
+    ShowDialog(@"Свои подмены", body, FieldStack(@[idf, urlf]), @[@"Закрыть", @"Очистить", @"Добавить"], ^(NSInteger i) {
+        if (i == 1) {
+            ShowDialog(@"Очистить свои подмены?", @"Все добавленные вручную подмены будут удалены. Основной список не изменится.", nil, @[@"Отмена", @"Очистить"], ^(NSInteger j) {
+                if (j == 1) { YMCUserSubsClear(); Redraw(); }
+            });
+            return;
+        }
+        if (i != 2) return;
+        if (YMCUserSubSet(idf.text, urlf.text)) {
+            Redraw();
+            ShowDialog(@"Добавлено", @"Подмена сохранена. Если трек уже играл, приложение могло запомнить старую ссылку: перезапустите приложение и включите трек заново.", nil, @[@"OK"], nil);
+        } else {
+            ShowDialog(@"Не получилось", @"Проверьте: ID должен быть числом, а ссылка начинаться с https://", nil, @[@"OK"], nil);
+        }
     });
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
@@ -644,17 +686,19 @@ static void BuildUI(UIWindowScene *scene) {
     [likes addTarget:act action:@selector(exportLikes) forControlEvents:UIControlEventTouchUpInside];
     M3Button *report = [M3Button button:@"О цензуре" style:M3ButtonOutlined symbol:@"flag"];
     [report addTarget:act action:@selector(reportCensor) forControlEvents:UIControlEventTouchUpInside];
-    M3Button *src = [M3Button button:@"Источник" style:M3ButtonOutlined symbol:@"link"];
+    M3Button *src = [M3Button button:@"Источники" style:M3ButtonOutlined symbol:@"link"];
+    M3Button *mine = [M3Button button:@"Свои подмены" style:M3ButtonOutlined symbol:nil];
+    [mine addTarget:act action:@selector(userSubs) forControlEvents:UIControlEventTouchUpInside];
     [src addTarget:act action:@selector(listSource) forControlEvents:UIControlEventTouchUpInside];
     M3Button *logb = [M3Button button:@"Журнал" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[hist, test, refresh, likes, report, src, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    for (UIView *b in @[hist, test, refresh, likes, report, src, mine, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     UIView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
     UIView *swLrc = SwitchRow(@"Тексты с lrclib", @"Если текста нет у Яндекса. Отправляет название и исполнителя на lrclib.net", gSwLrc);
-    UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, logb);
+    UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
 
     gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard, gInfoRow, section,
         SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain),
@@ -662,7 +706,7 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks),
         swBlock, swLrc,
         playerSection, gSleepLabel, sleepRow, speedLabel, speedRow,
-        dataSection, hist, rowPair1, rowPair2, rowPair3, chan]];
+        dataSection, hist, rowPair1, rowPair2, rowPair3, logb, chan]];
     gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 4;
     [gStack setCustomSpacing:12 afterView:handleBox];
     [gStack setCustomSpacing:16 afterView:header];
@@ -678,6 +722,7 @@ static void BuildUI(UIWindowScene *scene) {
     [gStack setCustomSpacing:8 afterView:rowPair1];
     [gStack setCustomSpacing:8 afterView:rowPair2];
     [gStack setCustomSpacing:8 afterView:rowPair3];
+    [gStack setCustomSpacing:8 afterView:logb];
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
     [NSLayoutConstraint activateConstraints:@[

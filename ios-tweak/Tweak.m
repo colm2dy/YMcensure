@@ -82,6 +82,7 @@ static NSURLSession *InternalSession(void) {
 + (instancetype)shared;
 - (void)start;
 - (void)refresh;
+- (void)refreshExtra;
 - (NSString *)anyURL;
 - (NSString *)urlForTrack:(NSString *)tid;
 - (NSDictionary *)meta;
@@ -90,6 +91,8 @@ static NSURLSession *InternalSession(void) {
 @implementation YMCList {
     NSDictionary<NSString *, NSString *> *_map;
     NSDictionary *_meta;
+    NSDictionary<NSString *, NSString *> *_extra;
+    NSString *_extraCachePath;
     JSContext *_ctx;
     dispatch_queue_t _q;
     NSString *_cachePath;
@@ -106,13 +109,16 @@ static NSURLSession *InternalSession(void) {
         _q = dispatch_queue_create("ymc.list", DISPATCH_QUEUE_SERIAL);
         NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
         _cachePath = [dir stringByAppendingPathComponent:@"ymc_list_v2.json"];
+        _extraCachePath = [dir stringByAppendingPathComponent:@"ymc_list_extra.json"];
     }
     return self;
 }
 
 - (void)start {
     NSString *cached = [NSString stringWithContentsOfFile:_cachePath encoding:NSUTF8StringEncoding error:nil];
-    if (cached.length) [self ingest:cached source:@"кэш"];
+    if (cached.length) [self ingest:cached source:@"кэш" extra:NO];
+    NSString *ec = YMCExtraListURL().length ? [NSString stringWithContentsOfFile:_extraCachePath encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (ec.length) [self ingest:ec source:@"доп. кэш" extra:YES];
     [self refresh];
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSTimer scheduledTimerWithTimeInterval:600 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
@@ -129,11 +135,35 @@ static NSURLSession *InternalSession(void) {
         NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
         if (!text.length) return;
         [d writeToFile:self->_cachePath atomically:YES];
-        [self ingest:text source:@"сеть"];
+        [self ingest:text source:@"сеть" extra:NO];
+    }] resume];
+    [self refreshExtra];
+}
+
+- (void)refreshExtra {
+    NSString *eu = YMCExtraListURL();
+    if (!eu.length) {
+        @synchronized (self) { _extra = @{}; }
+        YMCNoteList((NSInteger)[self totalCount], nil);
+        return;
+    }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:eu]
+                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
+    [[InternalSession() dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+        NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)resp statusCode] : 0;
+        if (e || code != 200 || !d.length) { YMLog(@"доп. список: не скачался (HTTP %ld)", (long)code); return; }
+        NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (!text.length) return;
+        [d writeToFile:self->_extraCachePath atomically:YES];
+        [self ingest:text source:@"сеть" extra:YES];
     }] resume];
 }
 
-- (void)ingest:(NSString *)text source:(NSString *)source {
+- (NSUInteger)totalCount {
+    @synchronized (self) { return _map.count + _extra.count + (NSUInteger)YMCUserSubsCount(); }
+}
+
+- (void)ingest:(NSString *)text source:(NSString *)source extra:(BOOL)isExtra {
     dispatch_async(_q, ^{
         if (!self->_ctx) {
             self->_ctx = [JSContext new];
@@ -148,9 +178,12 @@ static NSURLSession *InternalSession(void) {
         id obj = [both isKindOfClass:[NSDictionary class]] ? both[@"r"] : nil;
         if (![obj isKindOfClass:[NSDictionary class]]) { YMLog(@"список: не разобрался"); return; }
         id meta = both[@"m"];
-        @synchronized (self) { self->_map = obj; self->_meta = [meta isKindOfClass:[NSDictionary class]] ? meta : @{}; }
-        YMLog(@"список (%@): треков %lu", source, (unsigned long)[(NSDictionary *)obj count]);
-        YMCNoteList((NSInteger)[(NSDictionary *)obj count], nil);
+        @synchronized (self) {
+            if (isExtra) self->_extra = obj;
+            else { self->_map = obj; self->_meta = [meta isKindOfClass:[NSDictionary class]] ? meta : @{}; }
+        }
+        YMLog(@"%@ (%@): треков %lu", isExtra ? @"доп. список" : @"список", source, (unsigned long)[(NSDictionary *)obj count]);
+        YMCNoteList((NSInteger)[self totalCount], nil);
     });
 }
 
@@ -159,7 +192,9 @@ static NSURLSession *InternalSession(void) {
 }
 
 - (NSString *)urlForTrack:(NSString *)tid {
-    @synchronized (self) { return _map[tid]; }
+    NSString *mine = YMCUserSubURL(tid);
+    if (mine) return mine;
+    @synchronized (self) { return _extra[tid] ?: _map[tid]; }
 }
 - (NSDictionary *)meta {
     @synchronized (self) { return _meta ?: @{}; }

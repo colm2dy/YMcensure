@@ -467,3 +467,39 @@ void YMCSetListURL(NSString *url) {
     else [UD() removeObjectForKey:@"ymc_list_url"];
     YMCLogExt([NSString stringWithFormat:@"источник списка: %@", YMCListURL()]);
 }
+
+#pragma mark - дополнительный список и свои подмены
+
+NSString *YMCExtraListURL(void) { return [UD() stringForKey:@"ymc_extra_list_url"] ?: @""; }
+
+void YMCSetExtraListURL(NSString *url) {
+    NSString *u = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (u.length && [u hasPrefix:@"https://"]) [UD() setObject:u forKey:@"ymc_extra_list_url"];
+    else [UD() removeObjectForKey:@"ymc_extra_list_url"];
+    YMCLogExt([NSString stringWithFormat:@"дополнительный список: %@", YMCExtraListURL().length ? YMCExtraListURL() : @"выключен"]);
+}
+
+static NSDictionary *UserSubs(void) {
+    id d = [UD() objectForKey:@"ymc_user_subs"];
+    return [d isKindOfClass:[NSDictionary class]] ? d : @{};
+}
+
+NSString *YMCUserSubURL(NSString *tid) { return tid.length ? UserSubs()[tid] : nil; }
+
+BOOL YMCUserSubSet(NSString *tid, NSString *url) {
+    NSString *id_ = [tid stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *u = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSRange c = [id_ rangeOfString:@":"];
+    if (c.location != NSNotFound) id_ = [id_ substringToIndex:c.location];
+    if (!id_.length || [id_ rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location != NSNotFound) return NO;
+    if (![u hasPrefix:@"https://"] || [NSURL URLWithString:u] == nil) return NO;
+    NSMutableDictionary *m = [UserSubs() mutableCopy];
+    m[id_] = u;
+    [UD() setObject:m forKey:@"ymc_user_subs"];
+    YMCLogExt([NSString stringWithFormat:@"своя подмена: трек %@ -> %@", id_, u]);
+    Notify();
+    return YES;
+}
+
+void YMCUserSubsClear(void) { [UD() removeObjectForKey:@"ymc_user_subs"]; YMCLogExt(@"свои подмены очищены"); Notify(); }
+NSInteger YMCUserSubsCount(void) { return (NSInteger)UserSubs().count; }
