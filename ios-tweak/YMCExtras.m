@@ -78,7 +78,11 @@ NSString *YMCAppVersion(void) {
     return v.length ? v : @"?";
 }
 
-BOOL YMCAppVersionVerified(void) { return [YMCAppVersion() isEqualToString:@"809"]; }
+// версии Яндекс Музыки, под которые собран мод
+BOOL YMCAppVersionVerified(void) {
+    NSString *v = YMCAppVersion();
+    return [v isEqualToString:@"809"] || [v isEqualToString:@"823"];
+}
 
 #pragma mark - виденные треки
 
