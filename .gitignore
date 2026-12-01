@@ -17,3 +17,9 @@ ios/build/
 ios/Payload/
 ios/*.xcodeproj/
 ios/*.ipa
+
+# Приложение Яндекс Музыки и готовые IPA в репозиторий не кладём (чужое ПО)
+*.ipa
+base/
+Payload/
+*.dylib
