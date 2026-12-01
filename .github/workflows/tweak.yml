@@ -25,7 +25,22 @@ jobs:
           name: tweak
           path: ios-tweak/YMNight.dylib
           if-no-files-found: error
+      - name: Готовая IPA (база + свежий твик)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat base/base.ipa.part-* > base.ipa
+          unzip -l base.ipa | grep -q "Payload/Maple.app/YMNight.dylib"
+          mkdir -p stage/Payload/Maple.app
+          cp ios-tweak/YMNight.dylib stage/Payload/Maple.app/YMNight.dylib
+          (cd stage && zip -q ../base.ipa Payload/Maple.app/YMNight.dylib)
+          mv base.ipa "Yandex-Music-8.09-YMcensure-${GITHUB_REF_NAME}.ipa"
+          unzip -tq "Yandex-Music-8.09-YMcensure-${GITHUB_REF_NAME}.ipa"
+          ls -l *.ipa
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: ios-tweak/YMNight.dylib
+          files: |
+            ios-tweak/YMNight.dylib
+            Yandex-Music-8.09-YMcensure-*.ipa
