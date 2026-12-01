@@ -11,6 +11,10 @@ static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
 static NSString *const kMarksKey = @"ymc_marks";
 static NSString *const kPosKey = @"ymc_pill_pos";
+static NSString *const kDockKey = @"ymc_pill_dock";   // 0 — свободно, -1 — у левого края, 1 — у правого
+static const CGFloat kTabW = 44, kPeek = 26;          // ширина свёрнутой плашки и сколько её видно
+static BOOL gPillExpanded;
+static NSTimer *gCollapseTimer;
 
 #pragma mark - состояние
 
@@ -106,6 +110,7 @@ static BOOL gSheetOpen;
 @interface YMCActions : NSObject
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
+- (void)pillTap;
 @end
 
 // 0 — работает, 1 — ждём список, 2 — безопасный режим, 3 — выключен
@@ -129,6 +134,9 @@ static void LayoutPill(void) {
     gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
     BOOL badge = (gCurrentTid != nil) || (RecentSubstitution() && YMCEnabled() && !gSafeMode);
     gBadge.hidden = !badge;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSInteger dock = [ud integerForKey:kDockKey];
+    BOOL collapsed = dock != 0 && !gPillExpanded;
     CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
     CGFloat x = 14;
     gDot.frame = CGRectMake(x, 15, 10, 10); x += 18;
@@ -141,12 +149,39 @@ static void LayoutPill(void) {
     CGRect b = gRoot.view.bounds;
     CGFloat w = x, h = 40;
     CGPoint pos;
-    NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kPosKey];
+    NSArray *saved = [ud arrayForKey:kPosKey];
     if (saved.count == 2) pos = CGPointMake([saved[0] doubleValue] * b.size.width, [saved[1] doubleValue] * b.size.height);
     else pos = CGPointMake(12, si.top + 6);
-    pos.x = MAX(4, MIN(pos.x, b.size.width - w - 4));
+    if (collapsed) {
+        // у края торчит только язычок с индикатором состояния
+        w = kTabW;
+        gDot.frame = CGRectMake(dock > 0 ? 8 : kTabW - 18, 15, 10, 10);
+        pos.x = dock > 0 ? b.size.width - kPeek : -(kTabW - kPeek);
+    } else if (dock != 0) {
+        pos.x = dock > 0 ? b.size.width - w - 8 : 8;
+    } else {
+        pos.x = MAX(4, MIN(pos.x, b.size.width - w - 4));
+    }
     pos.y = MAX(si.top, MIN(pos.y, b.size.height - h - si.bottom));
+    gPillLabel.alpha = collapsed ? 0 : 1;
+    gBadge.alpha = collapsed ? 0 : 1;
     gPill.frame = CGRectMake(pos.x, pos.y, w, h);
+}
+
+static void SetPillExpanded(BOOL e);
+static void SchedulePillCollapse(void) {
+    [gCollapseTimer invalidate];
+    gCollapseTimer = [NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *t) {
+        if (gSheetOpen) { SchedulePillCollapse(); return; }   // пока открыта панель, не прячем
+        if ([[NSUserDefaults standardUserDefaults] integerForKey:kDockKey] != 0 && gPillExpanded) SetPillExpanded(NO);
+    }];
+}
+
+static void SetPillExpanded(BOOL e) {
+    gPillExpanded = e;
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState animations:^{ LayoutPill(); } completion:nil];
+    if (e) SchedulePillCollapse();
 }
 
 static void LayoutSheet(void) {
@@ -474,14 +509,32 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
         }
     });
 }
+- (void)pillTap {
+    // спрятанную у края плашку первое нажатие выдвигает, второе открывает панель
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:kDockKey] != 0 && !gPillExpanded) {
+        Haptic();
+        SetPillExpanded(YES);
+        return;
+    }
+    SetSheetOpen(!gSheetOpen);
+}
 - (void)pan:(UIPanGestureRecognizer *)g {
     CGPoint t = [g translationInView:gRoot.view];
     [g setTranslation:CGPointZero inView:gRoot.view];
     CGRect f = gPill.frame; f.origin.x += t.x; f.origin.y += t.y;
     gPill.frame = f;
-    if (g.state == UIGestureRecognizerStateEnded) {
+    if (g.state == UIGestureRecognizerStateBegan) [gCollapseTimer invalidate];
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
         CGRect b = gRoot.view.bounds;
-        [[NSUserDefaults standardUserDefaults] setObject:@[@(f.origin.x / b.size.width), @(f.origin.y / b.size.height)] forKey:kPosKey];
+        CGFloat cx = CGRectGetMidX(f);
+        // утащили к краю — прячем за край, остаётся язычок; отпустили на экране — плашка остаётся на месте
+        NSInteger dock = cx < 56 ? -1 : (cx > b.size.width - 56 ? 1 : 0);
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setInteger:dock forKey:kDockKey];
+        [ud setObject:@[@(f.origin.x / b.size.width), @(f.origin.y / b.size.height)] forKey:kPosKey];
+        gPillExpanded = NO;
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{ LayoutPill(); } completion:nil];
+        if (dock != 0) Haptic();
     }
 }
 @end
@@ -599,7 +652,7 @@ static void BuildUI(UIWindowScene *scene) {
     gBadge = [M3Chip chip:@"✓ оригинал" style:M3ChipBadge]; gBadge.hidden = YES;
     for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill addSubview:v];
     [gRoot.view addSubview:gPill];
-    [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(togglePanel)]];
+    [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(pillTap)]];
     [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
 
     // затемнение и нижний лист
