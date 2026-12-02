@@ -2,6 +2,7 @@
 #import "YMCUI.h"
 #import "YMCRevive.h"
 #import <MediaPlayer/MediaPlayer.h>
+#import <CoreMedia/CoreMedia.h>
 #import <objc/runtime.h>
 
 NSString *const YMCExtrasChanged = @"YMCExtrasChanged";
@@ -296,6 +297,66 @@ void YMCExportLikes(BOOL json, UIViewController *presenter, void (^done)(NSStrin
 
 #pragma mark - плеер: скорость и таймер сна
 
+// Музыку в приложении играет не AVPlayer, а AVSampleBufferAudioRenderer под управлением
+// AVSampleBufferRenderSynchronizer: скорость задаётся его rate, громкость — у рендерера.
+static NSHashTable<AVSampleBufferRenderSynchronizer *> *gSyncs;
+static IMP gOrigSyncRate, gOrigSyncRateTime, gOrigSyncRateTimeHost, gOrigSyncAddRenderer;
+static int gSyncLogged;
+
+static NSArray<AVSampleBufferRenderSynchronizer *> *AllSyncs(void) {
+    static dispatch_once_t o; dispatch_once(&o, ^{ gSyncs = [NSHashTable weakObjectsHashTable]; });
+    @synchronized (gSyncs) { return gSyncs.allObjects; }
+}
+static void RegisterSync(AVSampleBufferRenderSynchronizer *s) {
+    AllSyncs();
+    @synchronized (gSyncs) { [gSyncs addObject:s]; }
+}
+static void ApplyPitch(id renderer) {
+    if ([renderer respondsToSelector:@selector(setAudioTimePitchAlgorithm:)])
+        [(AVSampleBufferAudioRenderer *)renderer setAudioTimePitchAlgorithm:AVAudioTimePitchAlgorithmSpectral]; // темп без смены тона
+}
+static float MapRate(float rate) {
+    float s = YMCSpeed();
+    return (fabsf(rate - 1.0f) < 0.001f && s != 1.0f) ? s : rate;   // обычное «играть» превращаем в выбранную скорость
+}
+static void LogRate(const char *fn, float from, float to) {
+    if (gSyncLogged < 20) { gSyncLogged++; YMCLogExt([NSString stringWithFormat:@"синхронизатор %s: %.2f → %.2f", fn, from, to]); }
+}
+static void new_syncRate(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate) {
+    RegisterSync(self);
+    float r = MapRate(rate); LogRate("setRate:", rate, r);
+    ((void (*)(id, SEL, float))gOrigSyncRate)(self, _cmd, r);
+}
+static void new_syncRateTime(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate, CMTime t) {
+    RegisterSync(self);
+    float r = MapRate(rate); LogRate("setRate:time:", rate, r);
+    ((void (*)(id, SEL, float, CMTime))gOrigSyncRateTime)(self, _cmd, r, t);
+}
+static void new_syncRateTimeHost(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate, CMTime t, CMTime h) {
+    RegisterSync(self);
+    float r = MapRate(rate); LogRate("setRate:time:atHostTime:", rate, r);
+    ((void (*)(id, SEL, float, CMTime, CMTime))gOrigSyncRateTimeHost)(self, _cmd, r, t, h);
+}
+static void new_syncAddRenderer(AVSampleBufferRenderSynchronizer *self, SEL _cmd, id renderer) {
+    RegisterSync(self);
+    ((void (*)(id, SEL, id))gOrigSyncAddRenderer)(self, _cmd, renderer);
+    ApplyPitch(renderer);
+}
+
+static void InstallSyncHooks(void) {
+    Class c = [AVSampleBufferRenderSynchronizer class];
+    Method m1 = class_getInstanceMethod(c, @selector(setRate:));
+    if (m1) gOrigSyncRate = method_setImplementation(m1, (IMP)new_syncRate);
+    Method m2 = class_getInstanceMethod(c, @selector(setRate:time:));
+    if (m2) gOrigSyncRateTime = method_setImplementation(m2, (IMP)new_syncRateTime);
+    Method m3 = class_getInstanceMethod(c, @selector(setRate:time:atHostTime:));
+    if (m3) gOrigSyncRateTimeHost = method_setImplementation(m3, (IMP)new_syncRateTimeHost);
+    Method m4 = class_getInstanceMethod(c, @selector(addRenderer:));
+    if (m4) gOrigSyncAddRenderer = method_setImplementation(m4, (IMP)new_syncAddRenderer);
+    YMCLogExt([NSString stringWithFormat:@"перехват синхронизатора звука: rate %@ %@ %@, addRenderer %@",
+               m1 ? @"✓" : @"✗", m2 ? @"✓" : @"✗", m3 ? @"✓" : @"✗", m4 ? @"✓" : @"✗"]);
+}
+
 static NSHashTable<AVPlayer *> *gPlayers;
 static NSObject *gPlayersLock;
 static float gSpeed;
@@ -339,6 +400,10 @@ void YMCSpeedSet(float s) {
             YMCPlayerItemHook(p.currentItem);
             if (p.rate > 0) p.rate = s;
         }
+        for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) {
+            for (AVSampleBufferAudioRenderer *r in sy.renderers) ApplyPitch(r);
+            if (sy.rate > 0) sy.rate = s;   // хук сохранит выбранную скорость
+        }
     });
     YMCLogExt([NSString stringWithFormat:@"скорость воспроизведения: %.2f", s]);
     Notify();
@@ -356,6 +421,7 @@ static void hookPlay(AVPlayer *self, SEL _cmd) {
 
 void YMCInstallPlayHook(void) {
     if (gOrigPlay) return;
+    InstallSyncHooks();
     Method m = class_getInstanceMethod([AVPlayer class], @selector(play));
     if (m) gOrigPlay = method_setImplementation(m, (IMP)hookPlay);
     YMCLogExt([NSString stringWithFormat:@"перехват play: %@", m ? @"✓" : @"✗"]);
@@ -364,12 +430,16 @@ void YMCInstallPlayHook(void) {
 static NSDate *gSleepEnd;
 static NSTimer *gSleepTimer;
 
-static void SetVolume(float v) { for (AVPlayer *p in AllPlayers()) p.volume = v; }
+static void SetVolume(float v) {
+    for (AVPlayer *p in AllPlayers()) p.volume = v;
+    for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) for (AVSampleBufferAudioRenderer *r in sy.renderers) r.volume = v;
+}
 
 static void SleepTick(void) {
     NSTimeInterval rem = gSleepEnd ? [gSleepEnd timeIntervalSinceNow] : 0;
     if (rem <= 0) {
         for (AVPlayer *p in AllPlayers()) if (p.rate > 0) [p pause];
+        for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) if (sy.rate > 0) sy.rate = 0;
         SetVolume(1);
         [gSleepTimer invalidate]; gSleepTimer = nil; gSleepEnd = nil;
         YMCLogExt(@"таймер сна: воспроизведение остановлено");

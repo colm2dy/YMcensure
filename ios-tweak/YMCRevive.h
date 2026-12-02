@@ -5,6 +5,10 @@
 NSDictionary *YMCMeta(void);                 // { tracks, albums, artists, insertions, trackAlbums }
 NSString *YMCReplacementURL(NSString *tid);
 
+void YMCNoteTrackIdType(id idv);               // какой тип у id треков в настоящих ответах приложения
+void YMCNoteRealTrackShape(NSString *shape);   // схема настоящего трека (для журнала)
+NSString *YMCShapeString(id obj);              // схема объекта без значений (реализовано в Tweak.m)
+
 BOOL YMCReviveEnabled(void);                 // реализовано в YMCUI.m
 
 BOOL YMCFixTrack(NSMutableDictionary *dto, NSString *tid);   // YES, если что-то изменили

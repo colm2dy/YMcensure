@@ -271,6 +271,8 @@ static void Shape(id n, int depth, NSMutableString *out) {
 }
 
 
+NSString *YMCShapeString(id obj) { NSMutableString *s = [NSMutableString string]; Shape(obj, 0, s); return s; }
+
 #pragma mark - метки «подменён» в названиях треков
 
 static NSString *const kMarkSuffix = @" ✓";
@@ -309,6 +311,10 @@ static void Scan(id node, int *count, BOOL doMark) {
             BOOL hasTitle = [title isKindOfClass:[NSString class]];
             BOOL looksLikeTrack = hasTitle && (d[@"durationMs"] || d[@"albums"] || d[@"artists"] || d[@"realId"] || d[@"storageDir"]);
             BOOL stubTrack = !hasTitle && d[@"error"] && (YMCReplacementURL(tid) || YMCHasTrackMeta(tid));
+            if (looksLikeTrack && !stubTrack && tid.length && [tid longLongValue] < 600000000000000LL) {
+                YMCNoteTrackIdType(idv);
+                if (d[@"durationMs"]) YMCNoteRealTrackShape(YMCShapeString(d));
+            }
             if (looksLikeTrack || stubTrack) {
                 if (YMCReviveEnabled() && YMCFixTrack(d, tid)) { (*count)++; title = d[@"title"]; }
                 title = d[@"title"];
@@ -329,6 +335,46 @@ static void Scan(id node, int *count, BOOL doMark) {
     } else if ([node isKindOfClass:[NSMutableArray class]]) {
         for (id x in node) Scan(x, count, doMark);
     }
+}
+
+// Для «своих» (возвращённых) треков Яндекс не знает файла: достраиваем запись file-info сами
+static NSData *SynthFileInfo(NSURL *url, NSInteger st, NSData *data) {
+    NSMutableArray<NSString *> *want = [NSMutableArray array];
+    NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    for (NSURLQueryItem *q in c.queryItems) {
+        if (![q.name.lowercaseString containsString:@"track"] || !q.value.length) continue;
+        for (NSString *p in [q.value componentsSeparatedByString:@","]) {
+            NSString *tid = [p componentsSeparatedByString:@":"].firstObject;
+            if (tid.length && [tid longLongValue] >= 600000000000000LL && [[YMCList shared] urlForTrack:tid]) [want addObject:tid];
+        }
+    }
+    if (!want.count) return nil;
+    BOOL batch = [url.path.lowercaseString hasSuffix:@"/batch"];
+    NSMutableDictionary *root = nil;
+    if (st == 200 && data.length) {
+        id j = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers | NSJSONReadingMutableLeaves error:nil];
+        if ([j isKindOfClass:[NSMutableDictionary class]]) root = j;
+    }
+    NSMutableArray *list = nil;
+    if (batch) {
+        root = root ?: [NSMutableDictionary dictionary];
+        list = [root[@"fileInfos"] isKindOfClass:[NSMutableArray class]] ? root[@"fileInfos"] : [NSMutableArray array];
+        root[@"fileInfos"] = list;
+    }
+    NSMutableSet *have = [NSMutableSet set];
+    for (id e in list) if ([e isKindOfClass:[NSDictionary class]] && e[@"trackId"]) [have addObject:[e[@"trackId"] description]];
+    int n = 0; NSMutableDictionary *single = nil;
+    for (NSString *tid in want) {
+        if ([have containsObject:tid]) continue;
+        NSString *u = [[YMCList shared] urlForTrack:tid];
+        NSMutableDictionary *e = [@{@"urls": @[u], @"trackId": tid, @"codec": CodecFor(u), @"transport": @"raw", @"size": @0,
+                                    @"gain": @0, @"quality": @"nq", @"bitrate": @320, @"r128": @{@"i": @-8.0, @"tp": @0.0}} mutableCopy];
+        if (batch) [list addObject:e]; else if (!single) single = e;
+        n++;
+    }
+    if (!n) return nil;
+    YMLog(@"file-info: достроил %d записей для возвращённых треков (%@, исходный ответ HTTP %ld)", n, url.path, (long)st);
+    return [NSJSONSerialization dataWithJSONObject:(batch ? root : single) options:NSJSONWritingWithoutEscapingSlashes error:nil];
 }
 
 static NSData *Rewrite(NSData *data, NSURL *url) {
@@ -395,9 +441,14 @@ static NSString *TrackIdFromURL(NSURL *u) {
     // какие адреса вообще видим (без параметров), по разу — чтобы понять, как устроено приложение
     static NSMutableSet *seen; static dispatch_once_t o;
     dispatch_once(&o, ^{ seen = [NSMutableSet set]; });
-    NSString *key = [NSString stringWithFormat:@"%@ %@%@", r.HTTPMethod, h, u.path];
-    @synchronized (seen) {
-        if (seen.count < 150 && ![seen containsObject:key]) { [seen addObject:key]; YMLog(@"запрос: %@", key); }
+    if (![h containsString:@"avatars"] && ![h containsString:@"strm.yandex"] && ![h containsString:@"s3.yandex"] && ![h containsString:@"cdn.yandex"]) {
+        static NSRegularExpression *numRe; static dispatch_once_t o2;
+        dispatch_once(&o2, ^{ numRe = [NSRegularExpression regularExpressionWithPattern:@"[0-9]{3,}" options:0 error:nil]; });
+        NSString *np = [numRe stringByReplacingMatchesInString:u.path options:0 range:NSMakeRange(0, u.path.length) withTemplate:@"#"];
+        NSString *key = [NSString stringWithFormat:@"%@ %@%@", r.HTTPMethod, h, np];
+        @synchronized (seen) {
+            if (seen.count < 600 && ![seen containsObject:key]) { [seen addObject:key]; YMLog(@"запрос: %@", key); }
+        }
     }
     NSString *lp = u.path.lowercaseString;
     if ([lp containsString:@"file-info"]) return YES;
@@ -469,6 +520,10 @@ static NSString *TrackIdFromURL(NSURL *u) {
             if (YMCEnabled() && YMCLrclibEnabled() && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
                 NSData *lr = YMCLrclibResponse(url);
                 if (lr) { out = lr; st = 200; lrReplaced = YES; }
+            }
+            if (YMCEnabled() && [url.path.lowercaseString containsString:@"file-info"]) {
+                NSData *syn = SynthFileInfo(url, st, out);
+                if (syn) { out = syn; st = 200; lrReplaced = YES; }
             }
             if (st == 200 && out.length) {
                 NSData *re = Rewrite(out, url);

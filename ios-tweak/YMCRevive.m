@@ -19,6 +19,16 @@ static NSString *IdOf(id x) {
     return c.location == NSNotFound ? s : [s substringToIndex:c.location];
 }
 
+static BOOL gIdIsString = YES;   // id треков в API: строка или число (определяем по настоящим ответам)
+void YMCNoteTrackIdType(id v) {
+    static dispatch_once_t o;
+    if (![v isKindOfClass:[NSString class]] && ![v isKindOfClass:[NSNumber class]]) return;
+    dispatch_once(&o, ^{ gIdIsString = [v isKindOfClass:[NSString class]]; YMCLogExt([NSString stringWithFormat:@"формат id трека в API: %@", gIdIsString ? @"строка" : @"число"]); });
+}
+void YMCNoteRealTrackShape(NSString *shape) {
+    static int n = 0;
+    if (n < 2) { n++; YMCLogExt([NSString stringWithFormat:@"настоящий трек, схема: %@", shape]); }
+}
 static BOOL IsCustom(NSString *s) { return [s longLongValue] >= 600000000000000LL; }
 
 static NSDictionary *SubMeta(NSString *key, NSString *k) {
@@ -156,7 +166,7 @@ static NSMutableDictionary *BuildTrackDTO(NSString *tid) {
     NSMutableDictionary *album = aid ? AlbumDTO(aid) : nil;
     NSString *cover = tm[@"coverUri"] ?: album[@"coverUri"] ?: @"";
     NSMutableDictionary *t = [@{
-        @"id": @([tid longLongValue]), @"realId": tid, @"title": tm[@"title"] ?: @"Без названия",
+        @"id": gIdIsString ? tid : (id)@([tid longLongValue]), @"realId": tid, @"title": tm[@"title"] ?: @"Без названия",
         @"available": @YES, @"availableForPremiumUsers": @YES, @"availableFullWithoutPermission": @YES,
         @"availableForOptions": @[], @"disclaimers": @[], @"storageDir": @"",
         @"durationMs": tm[@"durationMs"] ?: @0, @"fileSize": @0,
@@ -169,6 +179,8 @@ static NSMutableDictionary *BuildTrackDTO(NSString *tid) {
         if (pos) album[@"trackPosition"] = @{@"volume": pos[0], @"index": pos[1]};
         t[@"albums"] = @[album];
     } else t[@"albums"] = @[];
+    static int shown = 0;
+    if (shown < 2) { shown++; YMCLogExt([NSString stringWithFormat:@"свой трек %@, схема: %@", tid, YMCShapeString(t)]); }
     return t;   // остальное (текст, метки) добавит YMCFixTrack
 }
 
