@@ -94,17 +94,18 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 
 static YMCWindow *gWindow;
 static YMCRoot *gRoot;
-static UIView *gPill, *gDot;
+static UIVisualEffectView *gPill;
+static UIView *gDot;
 static UILabel *gPillLabel;
 static M3Chip *gBadge;
-static UIView *gScrim, *gSheet, *gStatusCard;
+static UIView *gScrim;
+static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwLrc;
 static UIStackView *gInfoRow;
-static UILabel *gSleepLabel;
-static NSArray<M3Chip *> *gSleepChips, *gSpeedChips;
+static M3GlassSlider *gSleepSlider, *gSpeedSlider;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
@@ -211,7 +212,7 @@ static void LayoutSheet(void) {
         title = @"Мод выключен";
         sub = @"Подмена не работает, пока выключен переключатель «Подмена цензуры».";
     }
-    gStatusCard.backgroundColor = bg;
+    M3GlassTint(gStatusCard, bg, 0.55);
     gStatusTitle.text = title; gStatusTitle.textColor = fg;
     gStatusSub.text = sub; gStatusSub.textColor = fg;
     if (gSwMain.on != YMCEnabled()) [gSwMain setOn:YMCEnabled() animated:YES];
@@ -383,15 +384,14 @@ static void Haptic(void) {
 }
 - (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
 - (void)lrcChanged:(M3Switch *)s { YMCSetLrclibEnabled(s.on); }
-- (void)sleepTap:(UITapGestureRecognizer *)g {
-    gSleepChoice = g.view.tag; gSleepChoiceDate = [NSDate date];
+- (void)sleepSliding:(M3GlassSlider *)s { UpdateExtrasUI(); }   // только подпись, пока палец на ползунке
+- (void)sleepCommitted:(M3GlassSlider *)s {
+    gSleepChoice = (NSInteger)roundf(s.value); gSleepChoiceDate = [NSDate date];
     YMCSleepSet(gSleepChoice);
-    Haptic(); UpdateExtrasUI();
+    UpdateExtrasUI();
 }
-- (void)speedTap:(UITapGestureRecognizer *)g {
-    YMCSpeedSet(g.view.tag / 100.0f);
-    Haptic(); UpdateExtrasUI();
-}
+- (void)speedSliding:(M3GlassSlider *)s { YMCSpeedSet(s.value); UpdateExtrasUI(); }
+- (void)speedCommitted:(M3GlassSlider *)s { /* значение уже применено во время протяжки */ }
 - (void)selfTest {
     Haptic();
     NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
@@ -600,13 +600,8 @@ static void UpdateExtrasUI(void) {
     if (!gInfoRow) return;
     NSTimeInterval rem = YMCSleepRemaining();
     if (rem <= 0 && gSleepChoice != 0 && -[gSleepChoiceDate timeIntervalSinceNow] > 2) gSleepChoice = 0;
-    gSleepLabel.text = rem > 0 ? [NSString stringWithFormat:@"Таймер сна · осталось %02d:%02d", (int)rem / 60, (int)rem % 60] : @"Таймер сна";
-    for (M3Chip *c in gSleepChips) {
-        BOOL sel = rem > 0 ? (c.tag == gSleepChoice) : (c.tag == 0);
-        c.style = sel ? M3ChipFilterSelected : M3ChipFilter;
-    }
-    float sp = YMCSpeed();
-    for (M3Chip *c in gSpeedChips) c.style = fabsf(c.tag / 100.0f - sp) < 0.01f ? M3ChipFilterSelected : M3ChipFilter;
+    if (!gSleepSlider.dragging) [gSleepSlider setValue:rem > 0 ? (float)(rem / 60.0) : (float)gSleepChoice animated:NO];
+    if (!gSpeedSlider.dragging) [gSpeedSlider setValue:YMCSpeed() animated:NO];
     if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
     if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
 
@@ -642,15 +637,13 @@ static void BuildUI(UIWindowScene *scene) {
     gWindow.hidden = NO;
     YMCActions *act = [YMCActions shared];
 
-    // плашка статуса (парящий элемент, уровень 3)
-    gPill = [UIView new];
-    gPill.backgroundColor = M3(@"surfaceContainerHigh");
-    gPill.layer.cornerRadius = 20;
+    // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
+    gPill = M3GlassPanel(20);
     M3Elevate(gPill, 3);
     gDot = [UIView new]; gDot.layer.cornerRadius = 5;
     gPillLabel = [UILabel new]; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
     gBadge = [M3Chip chip:@"✓ оригинал" style:M3ChipBadge]; gBadge.hidden = YES;
-    for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill addSubview:v];
+    for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill.contentView addSubview:v];
     [gRoot.view addSubview:gPill];
     [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(pillTap)]];
     [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
@@ -660,13 +653,11 @@ static void BuildUI(UIWindowScene *scene) {
     [gScrim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(closePanel)]];
     [gRoot.view addSubview:gScrim];
 
-    gSheet = [UIView new];
-    gSheet.backgroundColor = M3(@"surfaceContainerLow");
-    gSheet.layer.cornerRadius = 28;
+    gSheet = M3GlassPanel(28);
     gSheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     gSheet.hidden = YES;
     gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = NO;
-    [gSheet addSubview:gScroll];
+    [gSheet.contentView addSubview:gScroll];
     [gRoot.view addSubview:gSheet];
 
     // ручка листа
@@ -702,7 +693,16 @@ static void BuildUI(UIWindowScene *scene) {
     gStatusSub = Lbl(@"bodyMedium", @"onSurface", @"");
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub]];
     st.axis = UILayoutConstraintAxisVertical; st.spacing = 6;
-    gStatusCard = CardWith(st, UIEdgeInsetsMake(16, 20, 16, 20), 20);
+    gStatusCard = M3GlassPanel(20);
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [gStatusCard.contentView addSubview:st];
+    UIEdgeInsets sin = UIEdgeInsetsMake(16, 20, 16, 20);
+    [NSLayoutConstraint activateConstraints:@[
+        [st.leadingAnchor constraintEqualToAnchor:gStatusCard.contentView.leadingAnchor constant:sin.left],
+        [st.trailingAnchor constraintEqualToAnchor:gStatusCard.contentView.trailingAnchor constant:-sin.right],
+        [st.topAnchor constraintEqualToAnchor:gStatusCard.contentView.topAnchor constant:sin.top],
+        [st.bottomAnchor constraintEqualToAnchor:gStatusCard.contentView.bottomAnchor constant:-sin.bottom],
+    ]];
 
     // настройки
     gSwMain = [M3Switch new]; [gSwMain addTarget:act action:@selector(mainChanged:) forControlEvents:UIControlEventValueChanged];
@@ -720,13 +720,28 @@ static void BuildUI(UIWindowScene *scene) {
     gInfoRow = [UIStackView new];
     gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;
 
-    // таймер сна и скорость
-    gSleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
-    NSMutableArray *sleepChips = [NSMutableArray array], *speedChips = [NSMutableArray array];
-    UIStackView *sleepRow = ChipRow(@[@"15 мин", @"30 мин", @"60 мин", @"Выкл"], @[@15, @30, @60, @0], @selector(sleepTap:), sleepChips);
+    // таймер сна и скорость: стеклянные ползунки с тактильным щелчком на отметках
+    UILabel *sleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
+    gSleepSlider = [M3GlassSlider new];
+    gSleepSlider.minimumValue = 0; gSleepSlider.maximumValue = 120;
+    gSleepSlider.notches = @[@0, @15, @30, @45, @60, @90, @120];
+    gSleepSlider.formatter = ^NSString *(float v) {
+        if (v < 0.5f) return @"Выключен";
+        return [NSString stringWithFormat:@"%d мин", (int)roundf(v)];
+    };
+    [gSleepSlider addTarget:act action:@selector(sleepSliding:) forControlEvents:UIControlEventValueChanged];
+    [gSleepSlider addTarget:act action:@selector(sleepCommitted:) forControlEvents:UIControlEventEditingDidEnd];
+
     UILabel *speedLabel = Lbl(@"bodyLarge", @"onSurface", @"Скорость воспроизведения");
-    UIStackView *speedRow = ChipRow(@[@"0.75×", @"1×", @"1.25×", @"1.5×", @"2×"], @[@75, @100, @125, @150, @200], @selector(speedTap:), speedChips);
-    gSleepChips = sleepChips; gSpeedChips = speedChips;
+    gSpeedSlider = [M3GlassSlider new];
+    gSpeedSlider.minimumValue = 0.5; gSpeedSlider.maximumValue = 2.0;
+    gSpeedSlider.notches = @[@0.75, @1.0, @1.25, @1.5, @2.0];
+    gSpeedSlider.formatter = ^NSString *(float v) {
+        NSString *s = [NSString stringWithFormat:@"%.2g", v];
+        return [s stringByAppendingString:@"×"];
+    };
+    [gSpeedSlider addTarget:act action:@selector(speedSliding:) forControlEvents:UIControlEventValueChanged];
+    [gSpeedSlider addTarget:act action:@selector(speedCommitted:) forControlEvents:UIControlEventEditingDidEnd];
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -758,7 +773,7 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive),
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks),
         swBlock, swLrc,
-        playerSection, gSleepLabel, sleepRow, speedLabel, speedRow,
+        playerSection, sleepLabel, gSleepSlider, speedLabel, gSpeedSlider,
         dataSection, hist, rowPair1, rowPair2, rowPair3, logb, chan]];
     gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 4;
     [gStack setCustomSpacing:12 afterView:handleBox];
@@ -766,10 +781,10 @@ static void BuildUI(UIWindowScene *scene) {
     [gStack setCustomSpacing:12 afterView:gStatusCard];
     [gStack setCustomSpacing:20 afterView:gInfoRow];
     [gStack setCustomSpacing:20 afterView:swLrc];
-    [gStack setCustomSpacing:10 afterView:gSleepLabel];
-    [gStack setCustomSpacing:18 afterView:sleepRow];
-    [gStack setCustomSpacing:10 afterView:speedLabel];
-    [gStack setCustomSpacing:22 afterView:speedRow];
+    [gStack setCustomSpacing:6 afterView:sleepLabel];
+    [gStack setCustomSpacing:18 afterView:gSleepSlider];
+    [gStack setCustomSpacing:6 afterView:speedLabel];
+    [gStack setCustomSpacing:22 afterView:gSpeedSlider];
     [gStack setCustomSpacing:12 afterView:dataSection];
     [gStack setCustomSpacing:8 afterView:hist];
     [gStack setCustomSpacing:8 afterView:rowPair1];
