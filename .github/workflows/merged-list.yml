@@ -1,0 +1,39 @@
+# Пересобирает merged_list_v2.json (FkCensorData + Hazzz + ym-liberty-db, см. scripts/build_merged_list.py)
+# вручную (Actions → Merged list → Run workflow) и раз в сутки; коммитит файл, только если он изменился.
+name: Merged list
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: merged-list
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Сборка
+        run: python scripts/build_merged_list.py --out merged_list_v2.json
+      - name: Проверка (валидность JSON, число уникальных ID, нет конфликтов с основой)
+        run: python scripts/build_merged_list.py --check merged_list_v2.json --against-main
+      - name: Коммит, если файл изменился
+        run: |
+          git config user.name "ymcensure-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add merged_list_v2.json
+          if git diff --cached --quiet; then
+            echo "Изменений нет, коммит не нужен."
+          else
+            git commit -m "merged_list_v2.json: обновление объединённой базы замен"
+            git push
+          fi
