@@ -1,8 +1,8 @@
 import Foundation
 
-/// Скачивает список замен (list_v2.json) и хранит последнюю удачную копию на диске.
+/// Скачивает объединённую базу замен (list_v2.json) и хранит последнюю удачную копию на диске.
 final class CensorList {
-    static let url = URL(string: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json")!
+    static let url = URL(string: "https://raw.githubusercontent.com/colm2dy/YMcensure/refs/heads/main/merged_list_v2.json")!
 
     private let cacheURL: URL = {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

@@ -528,7 +528,7 @@ NSDictionary *YMCLrclibLyrics(NSString *tid) {
 
 #pragma mark - источник списка
 
-NSString *YMCDefaultListURL(void) { return @"https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json"; }
+NSString *YMCDefaultListURL(void) { return @"https://raw.githubusercontent.com/colm2dy/YMcensure/refs/heads/main/merged_list_v2.json"; }
 
 NSString *YMCListURL(void) {
     NSString *u = [UD() stringForKey:@"ymc_list_url"];

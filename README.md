@@ -49,7 +49,7 @@
 
 YMcensure встраивает скрипт в приложение Яндекс Музыки. Скрипт подменяет звук и данные о треках прямо внутри клиента, а сама программа живёт в трее: включает и выключает подмену, ведёт историю и следит за патчем. Подмена работает, пока YMcensure запущен. Если закрыть программу, Яндекс Музыка играет обычные версии треков.
 
-Список замен загружается автоматически из [FkCensorData](https://github.com/fcensor-data/FkCensorData) (в него входит и база [FckCensorData](https://github.com/Hazzz895/FckCensorData)) и обновляется каждые 10 минут. Свои подмены хранятся только у тебя в Яндекс Музыке и на другие устройства не попадают.
+Список замен — объединённая база (merged_list_v2.json, собирается скриптом [scripts/build_merged_list.py](scripts/build_merged_list.py) и обновляется раз в сутки, см. [.github/workflows/merged-list.yml](.github/workflows/merged-list.yml)) из трёх источников: [FkCensorData](https://github.com/fcensor-data/FkCensorData) (основа и приоритет при совпадении ID), [FckCensorData](https://github.com/Hazzz895/FckCensorData) и [ym-liberty-db](https://github.com/gagayhhad-tech/ym-liberty-db). Приложение подтягивает готовый файл и обновляет его каждые 10 минут. Свои подмены хранятся только у тебя в Яндекс Музыке и на другие устройства не попадают.
 
 ## Установка
 
@@ -106,7 +106,7 @@ YMcensure сам находит Яндекс Музыку в `%LOCALAPPDATA%\Pro
 
 ## Правообладателям
 
-Если в базе замен есть ваше произведение и вы против — [оставьте заявку](https://fcensor-data.github.io/), его удалят из базы, как правило, в течение 3 дней.
+Если в базе замен есть ваше произведение и вы против — для записи из FkCensorData [оставьте заявку там же](https://fcensor-data.github.io/) (удалят, как правило, в течение 3 дней); для записи, добавленной при объединении из FckCensorData или ym-liberty-db, [откройте issue в этом репозитории](https://github.com/colm2dy/YMcensure/issues) с ID трека — его уберут из merged_list_v2.json при следующей сборке.
 
 ## Дисклеймер
 

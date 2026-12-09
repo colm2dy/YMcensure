@@ -2,11 +2,10 @@
 ;(function() {
     'use strict';
 
-    // Список замен в формате list_v2.json — один, в организации fcensor-data: в нём и свои замены,
-    // и всё из FckCensorData; звук разложен по репозиториям FkCensorData_NN (хранилища списка).
-    // Два списка программа сводила сама, и расхождения между ними давали ошибки
+    // Объединённая база замен (FkCensorData + Hazzz895 + ym-liberty-db), собирается и выкладывается
+    // в репозитории мода: scripts/build_merged_list.py, .github/workflows/merged-list.yml.
     const LISTS = [
-        { name: 'FkCensorData', url: 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json' },
+        { name: 'YMcensure', url: 'https://raw.githubusercontent.com/colm2dy/YMcensure/refs/heads/main/merged_list_v2.json' },
     ];
     const SYNC_MS  = 10 * 60 * 1000;
     const APP_SYNC_MS = 2000;        // обмен с программой YMcensure
