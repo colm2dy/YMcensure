@@ -132,6 +132,13 @@ static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
+    if (k == 0 && ![gDot.layer animationForKey:@"pulse"]) {
+        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        pulse.fromValue = @1; pulse.toValue = @1.55;
+        pulse.duration = 1.1; pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
+        pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [gDot.layer addAnimation:pulse forKey:@"pulse"];
+    } else if (k != 0) [gDot.layer removeAnimationForKey:@"pulse"];
     gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
     BOOL badge = (gCurrentTid != nil) || (RecentSubstitution() && YMCEnabled() && !gSafeMode);
     gBadge.hidden = !badge;
@@ -638,7 +645,7 @@ static void BuildUI(UIWindowScene *scene) {
     YMCActions *act = [YMCActions shared];
 
     // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
-    gPill = M3GlassPanel(20);
+    gPill = M3GlassCapsule();
     M3Elevate(gPill, 3);
     gDot = [UIView new]; gDot.layer.cornerRadius = 5;
     gPillLabel = [UILabel new]; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");

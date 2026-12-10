@@ -76,29 +76,37 @@ static void Haptic(void) {
 @interface M3GlassHost : UIVisualEffectView
 @property (nonatomic, strong) UIView *tintView;
 @property (nonatomic, strong) CAGradientLayer *sheen;
+@property (nonatomic) BOOL capsule;   // радиус = половине высоты, всегда, на любой размер — настоящая капсула, а не скруглённый прямоугольник
 @end
 @implementation M3GlassHost
 - (void)layoutSubviews {
     [super layoutSubviews];
     self.tintView.frame = self.bounds;
     self.sheen.frame = self.bounds;
+    if (self.capsule) {
+        CGFloat r = self.bounds.size.height / 2.0;
+        self.layer.cornerRadius = r;
+        self.sheen.cornerRadius = r;
+    }
 }
 @end
 
-UIVisualEffectView *M3GlassPanel(CGFloat r) {
+static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]; // следует теме вью
     M3GlassHost *glass = [[M3GlassHost alloc] initWithEffect:blur];
+    glass.capsule = capsule;
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
     glass.layer.borderWidth = 0.75;
-    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
+    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.28].CGColor;
 
-    // блик: едва заметное высветление сверху, как на выпуклом стекле
+    // блик: высветление сверху, как на выпуклой линзе стекла
     CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.16].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
-    sheen.locations = @[@0, @0.55];
+    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.22].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
+    sheen.locations = @[@0, @0.6];
     sheen.startPoint = CGPointMake(0.5, 0); sheen.endPoint = CGPointMake(0.5, 1);
+    sheen.cornerRadius = r;
     [glass.contentView.layer addSublayer:sheen];
     glass.sheen = sheen;
 
@@ -109,6 +117,9 @@ UIVisualEffectView *M3GlassPanel(CGFloat r) {
     glass.tintView = tint;
     return glass;
 }
+
+UIVisualEffectView *M3GlassPanel(CGFloat r) { return GlassBase(r, NO); }
+UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }   // плашка, дорожка ползунка и т.п.
 
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (![glass isKindOfClass:[M3GlassHost class]]) return;
@@ -122,6 +133,9 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     UIVisualEffectView *_track;
     UIView *_fill;
     UIView *_thumb;
+    UIView *_lens;             // бугорок стекла, который «выгибает» дорожку под пальцем — приём slide/flip
+    CAGradientLayer *_lensGlow;
+    CAGradientLayer *_thumbGloss;
     UILabel *_label;
     CAGradientLayer *_fillGradient;
     NSInteger _lastNotchIdx;
@@ -131,22 +145,37 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         _minimumValue = 0; _maximumValue = 1; _value = 0;
-        _track = M3GlassPanel(18);
+        _track = M3GlassCapsule();
         _track.userInteractionEnabled = NO;
         [self addSubview:_track];
         _fillGradient = [CAGradientLayer layer];
         _fillGradient.colors = @[(id)M3(@"primary").CGColor, (id)M3(@"onPrimaryContainer").CGColor];
         _fillGradient.startPoint = CGPointMake(0, 0.5); _fillGradient.endPoint = CGPointMake(1, 0.5);
         _fill = [UIView new];
-        _fill.layer.cornerRadius = 18; _fill.layer.cornerCurve = kCACornerCurveContinuous;
+        _fill.layer.cornerCurve = kCACornerCurveContinuous;
         _fill.clipsToBounds = YES;
         [_fill.layer addSublayer:_fillGradient];
         [self addSubview:_fill];
+
+        // линза: мягкое белое свечение, бегущее под пальцем по дорожке — как будто стекло вспучивается
+        _lens = [UIView new]; _lens.alpha = 0; _lens.userInteractionEnabled = NO;
+        _lensGlow = [CAGradientLayer layer];
+        _lensGlow.type = kCAGradientLayerRadial;
+        _lensGlow.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
+        _lensGlow.startPoint = CGPointMake(0.5, 0.5); _lensGlow.endPoint = CGPointMake(1, 1);
+        [_lens.layer addSublayer:_lensGlow];
+        [self addSubview:_lens];
+
         _thumb = [UIView new];
-        _thumb.backgroundColor = UIColor.whiteColor;
-        _thumb.layer.cornerRadius = 15;
+        _thumb.layer.cornerCurve = kCACornerCurveContinuous;
+        _thumbGloss = [CAGradientLayer layer];
+        _thumbGloss.type = kCAGradientLayerRadial;
+        _thumbGloss.colors = @[(id)UIColor.whiteColor.CGColor, (id)[UIColor colorWithWhite:0.86 alpha:1].CGColor];
+        _thumbGloss.startPoint = CGPointMake(0.32, 0.26); _thumbGloss.endPoint = CGPointMake(1, 1);
+        [_thumb.layer addSublayer:_thumbGloss];
         _thumb.layer.shadowColor = UIColor.blackColor.CGColor;
-        _thumb.layer.shadowOpacity = 0.35; _thumb.layer.shadowRadius = 4; _thumb.layer.shadowOffset = CGSizeMake(0, 2);
+        _thumb.layer.shadowOpacity = 0.4; _thumb.layer.shadowRadius = 5; _thumb.layer.shadowOffset = CGSizeMake(0, 2);
+        _thumb.layer.borderWidth = 0.75; _thumb.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.9].CGColor;
         [self addSubview:_thumb];
         _label = [UILabel new];
         _label.font = M3Font(@"labelLarge"); _label.textColor = M3(@"onSurface");
@@ -171,9 +200,18 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     CGFloat r = [self ratio];
     CGFloat fw = MAX(trackH, r * w);
     _fill.frame = CGRectMake(0, ty, fw, trackH);
+    _fill.layer.cornerRadius = trackH / 2.0;
     _fillGradient.frame = _fill.bounds;
-    CGFloat tx = MIN(MAX(fw - 15, 2), w - 32);
-    _thumb.frame = CGRectMake(tx, ty + 2, 32, 32);
+    CGFloat thumbSize = 32;
+    CGFloat tx = MIN(MAX(fw - thumbSize / 2.0, 2), w - thumbSize);
+    _thumb.frame = CGRectMake(tx, ty + (trackH - thumbSize) / 2.0, thumbSize, thumbSize);
+    _thumb.layer.cornerRadius = thumbSize / 2.0;
+    _thumbGloss.frame = _thumb.bounds;
+    _thumbGloss.cornerRadius = thumbSize / 2.0;
+    CGFloat lensW = 72, lensH = trackH + 14;
+    _lens.frame = CGRectMake(CGRectGetMidX(_thumb.frame) - lensW / 2.0, CGRectGetMidY(_thumb.frame) - lensH / 2.0, lensW, lensH);
+    _lens.layer.cornerRadius = lensH / 2.0;
+    _lensGlow.frame = _lens.bounds;
     _label.frame = CGRectMake(0, 0, w, ty);
 }
 
@@ -215,7 +253,10 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
             _dragging = YES;
             UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
             [imp prepare]; [imp impactOccurred];
-            [UIView animateWithDuration:0.18 animations:^{ self->_thumb.transform = CGAffineTransformMakeScale(1.18, 1.18); }];
+            [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                self->_thumb.transform = CGAffineTransformMakeScale(1.22, 1.22);
+                self->_lens.alpha = 1;
+            } completion:nil];
             [self applyFromLocation:p send:YES];
             break;
         }
@@ -224,7 +265,10 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
             break;
         default:
             _dragging = NO;
-            [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0 options:0 animations:^{ self->_thumb.transform = CGAffineTransformIdentity; } completion:nil];
+            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:0 animations:^{
+                self->_thumb.transform = CGAffineTransformIdentity;
+                self->_lens.alpha = 0;
+            } completion:nil];
             [self sendActionsForControlEvents:UIControlEventEditingDidEnd];
     }
 }
@@ -342,7 +386,17 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (_on == on && !animated) { [self apply]; return; }
     _on = on;
     if (animated) {
-        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:0 animations:^{ [self apply]; } completion:nil];
+        // «flip»: бегунок вздувается в прозрачное стекло, пока пересекает дорожку, и оседает на месте
+        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self->_thumb.transform = CGAffineTransformMakeScale(1.3, 1.3);
+            self->_thumb.alpha = 0.72;
+        } completion:^(BOOL done) {
+            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0 options:0 animations:^{
+                [self apply];
+                self->_thumb.transform = CGAffineTransformIdentity;
+                self->_thumb.alpha = 1;
+            } completion:nil];
+        }];
     } else [self apply];
 }
 - (void)layoutSubviews { [super layoutSubviews]; _sheen.frame = _track.bounds; }
@@ -389,7 +443,14 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     CGSize s = [super intrinsicContentSize];
     return CGSizeMake(s.width + 40 + (_hasSymbol ? 8 : 0), 40);
 }
-- (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; self.alpha = h ? 0.72 : 1; }
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    // «press»: под пальцем стекло слегка вздувается, а не просто тускнеет
+    [UIView animateWithDuration:h ? 0.12 : 0.4 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.transform = h ? CGAffineTransformMakeScale(1.045, 1.09) : CGAffineTransformIdentity;
+        self.alpha = h ? 0.86 : 1;
+    } completion:nil];
+}
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
     if (_style == M3ButtonOutlined) self.layer.borderColor = M3(@"outline").CGColor;

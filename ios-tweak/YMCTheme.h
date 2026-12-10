@@ -7,6 +7,7 @@ void M3Elevate(UIView *v, NSInteger level);   // тень уровня 1–5
 
 // «Жидкое стекло»: блюр, следующий системной теме, с лёгким бликом сверху и тонкой световой обводкой.
 UIVisualEffectView *M3GlassPanel(CGFloat cornerRadius);
+UIVisualEffectView *M3GlassCapsule(void);     // радиус = половине высоты на любом размере — настоящая капсула
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha);   // цветная подсветка поверх стекла; alpha 0 — убрать
 
 typedef NS_ENUM(NSInteger, M3ChipStyle) { M3ChipFilter, M3ChipFilterSelected, M3ChipGood, M3ChipNeutral, M3ChipError, M3ChipBadge };
