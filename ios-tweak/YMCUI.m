@@ -612,8 +612,12 @@ static void UpdateExtrasUI(void) {
     if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
     if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
 
-    // сведения: подпись, версия, заблокированные запросы
+    // сведения: сборка, подпись, версия, заблокированные запросы
+#ifndef YMC_BUILD_SHA
+#define YMC_BUILD_SHA "unknown"
+#endif
     NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:@[[NSString stringWithFormat:@"Сборка %s", YMC_BUILD_SHA], @(M3ChipNeutral)]];
     NSInteger days = YMCProvisionDaysLeft();
     if (days != NSIntegerMax) {
         if (days < 0) [specs addObject:@[@"Подпись истекла", @(M3ChipError)]];

@@ -707,7 +707,13 @@ static void InstallCrashGuards(void) {
 
 __attribute__((constructor)) static void YMCInit(void) {
     @autoreleasepool {
-        YMLog(@"=== YMcensure v11 (by t.me/censuregram) загружен, pid %d", getpid());
+#ifndef YMC_BUILD_SHA
+#define YMC_BUILD_SHA "unknown"
+#endif
+#ifndef YMC_BUILD_DATE
+#define YMC_BUILD_DATE "unknown"
+#endif
+        YMLog(@"=== YMcensure сборка %s от %s (by t.me/censuregram), pid %d", YMC_BUILD_SHA, YMC_BUILD_DATE, getpid());
         InstallCrashHandlers();
         InstallCrashGuards(); // всегда, в том числе в безопасном режиме
         // Если прошлый запуск упал, не дойдя до метки «успешный старт», в этот раз
