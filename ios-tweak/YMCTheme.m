@@ -98,12 +98,12 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
-    glass.layer.borderWidth = 0.75;
-    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.28].CGColor;
+    glass.layer.borderWidth = 1;
+    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.4].CGColor;
 
-    // блик: высветление сверху, как на выпуклой линзе стекла
+    // блик: высветление сверху, как на выпуклой линзе стекла — заметно даже в покое, не только при касании
     CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.22].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
+    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.32].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
     sheen.locations = @[@0, @0.6];
     sheen.startPoint = CGPointMake(0.5, 0); sheen.endPoint = CGPointMake(0.5, 1);
     sheen.cornerRadius = r;
@@ -132,7 +132,7 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 @implementation M3GlassSlider {
     UIVisualEffectView *_track;
     UIView *_fill;
-    UIView *_thumb;
+    UIView *_thumb, *_thumbBody;
     UIView *_lens;             // бугорок стекла, который «выгибает» дорожку под пальцем — приём slide/flip
     CAGradientLayer *_lensGlow;
     CAGradientLayer *_thumbGloss;
@@ -157,25 +157,31 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
         [_fill.layer addSublayer:_fillGradient];
         [self addSubview:_fill];
 
-        // линза: мягкое белое свечение, бегущее под пальцем по дорожке — как будто стекло вспучивается
-        _lens = [UIView new]; _lens.alpha = 0; _lens.userInteractionEnabled = NO;
+        // линза: мягкое свечение, бегущее под пальцем по дорожке — как будто стекло вспучивается
+        _lens = [UIView new]; _lens.alpha = 0; _lens.userInteractionEnabled = NO; _lens.clipsToBounds = YES;
         _lensGlow = [CAGradientLayer layer];
         _lensGlow.type = kCAGradientLayerRadial;
-        _lensGlow.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
+        _lensGlow.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.7].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
         _lensGlow.startPoint = CGPointMake(0.5, 0.5); _lensGlow.endPoint = CGPointMake(1, 1);
         [_lens.layer addSublayer:_lensGlow];
         [self addSubview:_lens];
 
-        _thumb = [UIView new];
-        _thumb.layer.cornerCurve = kCACornerCurveContinuous;
+        // бегунок: заметный стеклянный шарик в цвете акцента, а не плоский белый кружок — видно и без протяжки.
+        // Тень и обрезка круга — на разных вью: один слой не может одновременно и клипать сублеи, и ронять незаклипанную тень.
+        _thumb = [UIView new];                 // внешний: только цветное свечение-тень, без clipping
+        _thumb.layer.shadowColor = M3(@"primary").CGColor;
+        _thumb.layer.shadowOpacity = 0.8; _thumb.layer.shadowRadius = 8; _thumb.layer.shadowOffset = CGSizeMake(0, 2);
+        _thumbBody = [UIView new];             // внутренний: сам стеклянный шарик, обрезанный по кругу
+        _thumbBody.layer.cornerCurve = kCACornerCurveContinuous;
+        _thumbBody.clipsToBounds = YES;
         _thumbGloss = [CAGradientLayer layer];
         _thumbGloss.type = kCAGradientLayerRadial;
-        _thumbGloss.colors = @[(id)UIColor.whiteColor.CGColor, (id)[UIColor colorWithWhite:0.86 alpha:1].CGColor];
-        _thumbGloss.startPoint = CGPointMake(0.32, 0.26); _thumbGloss.endPoint = CGPointMake(1, 1);
-        [_thumb.layer addSublayer:_thumbGloss];
-        _thumb.layer.shadowColor = UIColor.blackColor.CGColor;
-        _thumb.layer.shadowOpacity = 0.4; _thumb.layer.shadowRadius = 5; _thumb.layer.shadowOffset = CGSizeMake(0, 2);
-        _thumb.layer.borderWidth = 0.75; _thumb.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.9].CGColor;
+        _thumbGloss.colors = @[(id)UIColor.whiteColor.CGColor, (id)M3(@"primary").CGColor, (id)M3(@"onPrimaryContainer").CGColor];
+        _thumbGloss.locations = @[@0, @0.55, @1];
+        _thumbGloss.startPoint = CGPointMake(0.28, 0.22); _thumbGloss.endPoint = CGPointMake(1, 1);
+        [_thumbBody.layer addSublayer:_thumbGloss];
+        _thumbBody.layer.borderWidth = 1.25; _thumbBody.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.95].CGColor;
+        [_thumb addSubview:_thumbBody];
         [self addSubview:_thumb];
         _label = [UILabel new];
         _label.font = M3Font(@"labelLarge"); _label.textColor = M3(@"onSurface");
@@ -205,8 +211,9 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     CGFloat thumbSize = 32;
     CGFloat tx = MIN(MAX(fw - thumbSize / 2.0, 2), w - thumbSize);
     _thumb.frame = CGRectMake(tx, ty + (trackH - thumbSize) / 2.0, thumbSize, thumbSize);
-    _thumb.layer.cornerRadius = thumbSize / 2.0;
-    _thumbGloss.frame = _thumb.bounds;
+    _thumbBody.frame = _thumb.bounds;
+    _thumbBody.layer.cornerRadius = thumbSize / 2.0;
+    _thumbGloss.frame = _thumbBody.bounds;
     _thumbGloss.cornerRadius = thumbSize / 2.0;
     CGFloat lensW = 72, lensH = trackH + 14;
     _lens.frame = CGRectMake(CGRectGetMidX(_thumb.frame) - lensW / 2.0, CGRectGetMidY(_thumb.frame) - lensH / 2.0, lensW, lensH);
