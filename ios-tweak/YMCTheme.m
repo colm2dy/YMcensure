@@ -140,6 +140,18 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     CAGradientLayer *_fillGradient;
     NSInteger _lastNotchIdx;
     BOOL _primed;
+    UIPanGestureRecognizer *_panGR;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    // баг из жизни: внутри UIScrollView наш палец спорил с её собственным жестом пролистывания,
+    // значение прыгало рывками во время протяжки — требуем, чтобы скролл уступал нам
+    UIView *v = self.superview;
+    while (v && ![v isKindOfClass:[UIScrollView class]]) v = v.superview;
+    if ([v isKindOfClass:[UIScrollView class]]) {
+        [((UIScrollView *)v).panGestureRecognizer requireGestureRecognizerToFail:_panGR];
+    }
 }
 
 - (instancetype)initWithFrame:(CGRect)f {
@@ -187,8 +199,8 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
         _label.font = M3Font(@"labelLarge"); _label.textColor = M3(@"onSurface");
         _label.textAlignment = NSTextAlignmentCenter;
         [self addSubview:_label];
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
-        [self addGestureRecognizer:pan];
+        _panGR = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
+        [self addGestureRecognizer:_panGR];
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)];
         [self addGestureRecognizer:tap];
     }

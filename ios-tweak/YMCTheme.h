@@ -38,4 +38,6 @@ typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3But
 @property (nonatomic, copy) NSString *(^formatter)(float value);  // текст над ползунком; nil — без подписи
 @property (nonatomic, readonly) BOOL dragging;
 - (void)setValue:(float)v animated:(BOOL)animated;
+// После добавления в иерархию сам находит родительский UIScrollView и требует,
+// чтобы его собственный жест пролистывания уступал нашему — без этого протяжка дёргается.
 @end

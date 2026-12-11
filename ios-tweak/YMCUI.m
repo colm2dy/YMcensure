@@ -105,7 +105,7 @@ static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwLrc;
 static UIStackView *gInfoRow;
-static M3GlassSlider *gSleepSlider, *gSpeedSlider;
+static M3GlassSlider *gSleepSlider;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
@@ -397,8 +397,6 @@ static void Haptic(void) {
     YMCSleepSet(gSleepChoice);
     UpdateExtrasUI();
 }
-- (void)speedSliding:(M3GlassSlider *)s { YMCSpeedSet(s.value); UpdateExtrasUI(); }
-- (void)speedCommitted:(M3GlassSlider *)s { /* значение уже применено во время протяжки */ }
 - (void)selfTest {
     Haptic();
     NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
@@ -581,6 +579,30 @@ static UIView *CardWith(UIView *content, UIEdgeInsets in, CGFloat radius) {
 }
 
 
+static UIView *HairlineDivider(void) {
+    UIView *d = [UIView new];
+    d.backgroundColor = M3(@"outlineVariant");
+    [d.heightAnchor constraintEqualToConstant:1].active = YES;
+    return d;
+}
+
+// Группа строк в одной стеклянной карточке — секция современных настроек, а не ряд виджетов на голом фоне.
+static UIView *GlassGroup(NSArray<UIView *> *rows) {
+    UIStackView *inner = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    inner.axis = UILayoutConstraintAxisVertical; inner.spacing = 10;
+    inner.translatesAutoresizingMaskIntoConstraints = NO;
+    UIVisualEffectView *card = M3GlassPanel(22);
+    [card.contentView addSubview:inner];
+    UIEdgeInsets in = UIEdgeInsetsMake(14, 18, 14, 18);
+    [NSLayoutConstraint activateConstraints:@[
+        [inner.leadingAnchor constraintEqualToAnchor:card.contentView.leadingAnchor constant:in.left],
+        [inner.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor constant:-in.right],
+        [inner.topAnchor constraintEqualToAnchor:card.contentView.topAnchor constant:in.top],
+        [inner.bottomAnchor constraintEqualToAnchor:card.contentView.bottomAnchor constant:-in.bottom],
+    ]];
+    return card;
+}
+
 static UIStackView *Pair(UIView *a, UIView *b) {
     UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[a, b]];
     s.axis = UILayoutConstraintAxisHorizontal; s.distribution = UIStackViewDistributionFillEqually; s.spacing = 8;
@@ -608,7 +630,6 @@ static void UpdateExtrasUI(void) {
     NSTimeInterval rem = YMCSleepRemaining();
     if (rem <= 0 && gSleepChoice != 0 && -[gSleepChoiceDate timeIntervalSinceNow] > 2) gSleepChoice = 0;
     if (!gSleepSlider.dragging) [gSleepSlider setValue:rem > 0 ? (float)(rem / 60.0) : (float)gSleepChoice animated:NO];
-    if (!gSpeedSlider.dragging) [gSpeedSlider setValue:YMCSpeed() animated:NO];
     if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
     if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
 
@@ -699,12 +720,15 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titles, close]];
     header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
 
-    // карточка статуса
+    // статус-карточка: статус + сведения о сборке в одной стеклянной панели
     gStatusTitle = Lbl(@"titleMedium", @"onSurface", @"");
     gStatusSub = Lbl(@"bodyMedium", @"onSurface", @"");
-    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub]];
-    st.axis = UILayoutConstraintAxisVertical; st.spacing = 6;
-    gStatusCard = M3GlassPanel(20);
+    gInfoRow = [UIStackView new];
+    gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub, gInfoRow]];
+    st.axis = UILayoutConstraintAxisVertical; st.spacing = 8;
+    [st setCustomSpacing:12 afterView:gStatusSub];
+    gStatusCard = M3GlassPanel(22);
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [gStatusCard.contentView addSubview:st];
     UIEdgeInsets sin = UIEdgeInsetsMake(16, 20, 16, 20);
@@ -715,7 +739,7 @@ static void BuildUI(UIWindowScene *scene) {
         [st.bottomAnchor constraintEqualToAnchor:gStatusCard.contentView.bottomAnchor constant:-sin.bottom],
     ]];
 
-    // настройки
+    // переключатели
     gSwMain = [M3Switch new]; [gSwMain addTarget:act action:@selector(mainChanged:) forControlEvents:UIControlEventValueChanged];
     gSwRevive = [M3Switch new]; [gSwRevive addTarget:act action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMarks = [M3Switch new]; [gSwMarks addTarget:act action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
@@ -723,15 +747,12 @@ static void BuildUI(UIWindowScene *scene) {
     gSwLrc = [M3Switch new]; [gSwLrc addTarget:act action:@selector(lrcChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
     gSwBlock.on = YMCBlockAnalytics(); gSwLrc.on = YMCLrclibEnabled();
-    UILabel *section = Lbl(@"labelLarge", @"primary", @"Настройки");
+    UILabel *section = Lbl(@"labelLarge", @"primary", @"Защита");
     UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Плеер");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
 
-    // сведения о подписи и версии
-    gInfoRow = [UIStackView new];
-    gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;
-
-    // таймер сна и скорость: стеклянные ползунки с тактильным щелчком на отметках
+    // таймер сна: стеклянный ползунок с тактильным щелчком на отметках. Ползунок скорости убран —
+    // в прошлой версии он дёргался (гонка с жестом прокрутки листа), пользы не прибавлял.
     UILabel *sleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
     gSleepSlider = [M3GlassSlider new];
     gSleepSlider.minimumValue = 0; gSleepSlider.maximumValue = 120;
@@ -742,17 +763,6 @@ static void BuildUI(UIWindowScene *scene) {
     };
     [gSleepSlider addTarget:act action:@selector(sleepSliding:) forControlEvents:UIControlEventValueChanged];
     [gSleepSlider addTarget:act action:@selector(sleepCommitted:) forControlEvents:UIControlEventEditingDidEnd];
-
-    UILabel *speedLabel = Lbl(@"bodyLarge", @"onSurface", @"Скорость воспроизведения");
-    gSpeedSlider = [M3GlassSlider new];
-    gSpeedSlider.minimumValue = 0.5; gSpeedSlider.maximumValue = 2.0;
-    gSpeedSlider.notches = @[@0.75, @1.0, @1.25, @1.5, @2.0];
-    gSpeedSlider.formatter = ^NSString *(float v) {
-        NSString *s = [NSString stringWithFormat:@"%.2g", v];
-        return [s stringByAppendingString:@"×"];
-    };
-    [gSpeedSlider addTarget:act action:@selector(speedSliding:) forControlEvents:UIControlEventValueChanged];
-    [gSpeedSlider addTarget:act action:@selector(speedCommitted:) forControlEvents:UIControlEventEditingDidEnd];
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -779,29 +789,29 @@ static void BuildUI(UIWindowScene *scene) {
     UIView *swLrc = SwitchRow(@"Тексты с lrclib", @"Если текста нет у Яндекса. Отправляет название и исполнителя на lrclib.net", gSwLrc);
     UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
 
-    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard, gInfoRow, section,
-        SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain),
-        SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive),
-        SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks),
-        swBlock, swLrc,
-        playerSection, sleepLabel, gSleepSlider, speedLabel, gSpeedSlider,
-        dataSection, hist, rowPair1, rowPair2, rowPair3, logb, chan]];
-    gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 4;
+    // переключатели и кнопки больше не висят прямо на фоне листа отдельными рядами —
+    // сгруппированы в стеклянные карточки, как секции в современных настройках
+    UIView *protectionCard = GlassGroup(@[
+        SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain), HairlineDivider(),
+        SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive), HairlineDivider(),
+        SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
+        swBlock, HairlineDivider(), swLrc,
+    ]);
+    UIView *playerCard = GlassGroup(@[sleepLabel, gSleepSlider]);
+    UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
+
+    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
+        section, protectionCard, playerSection, playerCard, dataSection, dataCard, chan]];
+    gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 10;
     [gStack setCustomSpacing:12 afterView:handleBox];
     [gStack setCustomSpacing:16 afterView:header];
-    [gStack setCustomSpacing:12 afterView:gStatusCard];
-    [gStack setCustomSpacing:20 afterView:gInfoRow];
-    [gStack setCustomSpacing:20 afterView:swLrc];
-    [gStack setCustomSpacing:6 afterView:sleepLabel];
-    [gStack setCustomSpacing:18 afterView:gSleepSlider];
-    [gStack setCustomSpacing:6 afterView:speedLabel];
-    [gStack setCustomSpacing:22 afterView:gSpeedSlider];
-    [gStack setCustomSpacing:12 afterView:dataSection];
-    [gStack setCustomSpacing:8 afterView:hist];
-    [gStack setCustomSpacing:8 afterView:rowPair1];
-    [gStack setCustomSpacing:8 afterView:rowPair2];
-    [gStack setCustomSpacing:8 afterView:rowPair3];
-    [gStack setCustomSpacing:8 afterView:logb];
+    [gStack setCustomSpacing:20 afterView:gStatusCard];
+    [gStack setCustomSpacing:6 afterView:section];
+    [gStack setCustomSpacing:20 afterView:protectionCard];
+    [gStack setCustomSpacing:6 afterView:playerSection];
+    [gStack setCustomSpacing:20 afterView:playerCard];
+    [gStack setCustomSpacing:6 afterView:dataSection];
+    [gStack setCustomSpacing:16 afterView:dataCard];
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
     [NSLayoutConstraint activateConstraints:@[
@@ -811,6 +821,7 @@ static void BuildUI(UIWindowScene *scene) {
         [gStack.bottomAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.bottomAnchor constant:-24],
         [gStack.widthAnchor constraintEqualToAnchor:gScroll.frameLayoutGuide.widthAnchor constant:-48],
     ]];
+
     Redraw();
     YMCLogExt(@"интерфейс: плашка показана");
 }
