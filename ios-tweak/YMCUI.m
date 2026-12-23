@@ -105,7 +105,7 @@ static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwLrc;
 static UIStackView *gInfoRow;
-static M3GlassSlider *gSleepSlider;
+static M3GlassSlider *gSleepSlider, *gSpeedSlider;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
@@ -146,13 +146,13 @@ static void LayoutPill(void) {
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
     CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
-    CGFloat x = 14;
+    CGFloat x = 18;
     gDot.frame = CGRectMake(x, 15, 10, 10); x += 18;
     gPillLabel.frame = CGRectMake(x, 8, ceil(ls.width), 24); x += ceil(ls.width) + 10;
     if (badge) {
         CGSize bs = [gBadge sizeThatFits:CGSizeZero];
-        gBadge.frame = CGRectMake(x, 8, bs.width, 24); x += bs.width + 8;
-    } else x += 4;
+        gBadge.frame = CGRectMake(x, 8, bs.width, 24); x += bs.width + 14;
+    } else x += 18;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
     CGRect b = gRoot.view.bounds;
     CGFloat w = x, h = 40;
@@ -397,6 +397,11 @@ static void Haptic(void) {
     YMCSleepSet(gSleepChoice);
     UpdateExtrasUI();
 }
+- (void)speedSliding:(M3GlassSlider *)s { UpdateExtrasUI(); }   // только подпись, пока палец на ползунке
+- (void)speedCommitted:(M3GlassSlider *)s {
+    YMCSpeedSet(s.value);
+    UpdateExtrasUI();
+}
 - (void)selfTest {
     Haptic();
     NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
@@ -425,7 +430,10 @@ static void Haptic(void) {
                                                       : @"✗ Подпись приложения истекла, переподпишите его"];
         [L addObject:YMCAppVersionVerified() ? [NSString stringWithFormat:@"✓ Версия приложения %@ проверена", YMCAppVersion()]
                                              : [NSString stringWithFormat:@"! Версия приложения %@ не проверена, что-то может не работать", YMCAppVersion()]];
+        BOOL ok = ![[L componentsJoinedByString:@"\n"] containsString:@"✗"];
         dispatch_async(dispatch_get_main_queue(), ^{
+            UINotificationFeedbackGenerator *ng = [UINotificationFeedbackGenerator new];
+            [ng prepare]; [ng notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
             ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Журнал", @"Закрыть"], ^(NSInteger i) {
                 if (i == 0) [[YMCActions shared] shareLog];
             });
@@ -630,6 +638,7 @@ static void UpdateExtrasUI(void) {
     NSTimeInterval rem = YMCSleepRemaining();
     if (rem <= 0 && gSleepChoice != 0 && -[gSleepChoiceDate timeIntervalSinceNow] > 2) gSleepChoice = 0;
     if (!gSleepSlider.dragging) [gSleepSlider setValue:rem > 0 ? (float)(rem / 60.0) : (float)gSleepChoice animated:NO];
+    if (!gSpeedSlider.dragging) [gSpeedSlider setValue:YMCSpeed() animated:NO];
     if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
     if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
 
@@ -751,8 +760,8 @@ static void BuildUI(UIWindowScene *scene) {
     UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Плеер");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
 
-    // таймер сна: стеклянный ползунок с тактильным щелчком на отметках. Ползунок скорости убран —
-    // в прошлой версии он дёргался (гонка с жестом прокрутки листа), пользы не прибавлял.
+    // таймер сна и скорость: стеклянный ползунок с тактильным щелчком на отметках.
+    // Гонка со скроллом листа уже решена внутри M3GlassSlider (didMoveToWindow).
     UILabel *sleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
     gSleepSlider = [M3GlassSlider new];
     gSleepSlider.minimumValue = 0; gSleepSlider.maximumValue = 120;
@@ -763,6 +772,14 @@ static void BuildUI(UIWindowScene *scene) {
     };
     [gSleepSlider addTarget:act action:@selector(sleepSliding:) forControlEvents:UIControlEventValueChanged];
     [gSleepSlider addTarget:act action:@selector(sleepCommitted:) forControlEvents:UIControlEventEditingDidEnd];
+
+    UILabel *speedLabel = Lbl(@"bodyLarge", @"onSurface", @"Скорость воспроизведения");
+    gSpeedSlider = [M3GlassSlider new];
+    gSpeedSlider.minimumValue = 0.5; gSpeedSlider.maximumValue = 2.0;
+    gSpeedSlider.notches = @[@0.75, @1, @1.25, @1.5, @2];
+    gSpeedSlider.formatter = ^NSString *(float v) { return [NSString stringWithFormat:@"%.2g×", v]; };
+    [gSpeedSlider addTarget:act action:@selector(speedSliding:) forControlEvents:UIControlEventValueChanged];
+    [gSpeedSlider addTarget:act action:@selector(speedCommitted:) forControlEvents:UIControlEventEditingDidEnd];
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -797,7 +814,7 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
         swBlock, HairlineDivider(), swLrc,
     ]);
-    UIView *playerCard = GlassGroup(@[sleepLabel, gSleepSlider]);
+    UIView *playerCard = GlassGroup(@[sleepLabel, gSleepSlider, speedLabel, gSpeedSlider]);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
     gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
