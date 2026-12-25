@@ -248,7 +248,7 @@ static UIImage *CoverImage(NSURL *url) {
     self.miniArtist.text = self.artistLabel.text;
     self.empty.hidden = self.rows.count > 0;
     if (!self.importing && self.store) self.status.text = [NSString stringWithFormat:@"Локальная медиатека · %lu",(unsigned long)self.rows.count];
-    self.exportButton.enabled = t != nil; self.progress.enabled = t != nil;
+    self.exportButton.enabled = t != nil && !self.exporting; self.progress.enabled = t != nil;
     [self.table reloadData]; [self updatePlaybackUI];
 }
 
@@ -382,13 +382,14 @@ static UIImage *CoverImage(NSURL *url) {
 }
 
 - (void)importFiles {
-    if (self.importing || !self.store) return;
+    if (self.importing || self.exporting || !self.store) return;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
     picker.allowsMultipleSelection = YES; picker.delegate = self; self.exporting = NO;
     [self presentViewController:picker animated:YES completion:nil];
 }
 - (void)exportCurrent { NSDictionary *t=[self currentTrack]; if (t) [self exportTrack:t]; }
 - (void)exportTrack:(NSDictionary *)track {
+    if (self.exporting || self.importing) return;
     NSURL *source = [self.store fileURLForTrack:track];
     if (!source) { [self alert:@"Файл недоступен" message:@"Импортируй его заново."]; return; }
     // Export only the bytes the user imported. Use a disposable staging directory
@@ -396,17 +397,33 @@ static UIImage *CoverImage(NSURL *url) {
     NSString *original = [track[@"original"] isKindOfClass:NSString.class] ? [track[@"original"] lastPathComponent] : source.lastPathComponent;
     if (!original.length || [original isEqual:@"."] || [original isEqual:@".."]) original = source.lastPathComponent;
     NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-    NSError *error = nil; NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:&error]) { [self alert:@"Не удалось экспортировать" message:error.localizedDescription]; return; }
     NSURL *file = [dir URLByAppendingPathComponent:original];
-    if (![fm copyItemAtURL:source toURL:file error:&error]) { [fm removeItemAtURL:dir error:nil]; [self alert:@"Не удалось экспортировать" message:error.localizedDescription]; return; }
-    self.exporting = YES; self.exportDirectory = dir;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
-    picker.delegate = self; [self presentViewController:picker animated:YES completion:nil];
+    self.exporting = YES; self.importButton.enabled = NO; self.exportButton.enabled = NO;
+    self.status.text = @"Готовлю файл…"; [self.spinner startAnimating];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        NSError *error = nil; NSFileManager *fm = [NSFileManager defaultManager];
+        BOOL ok = [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:&error] &&
+                  [fm copyItemAtURL:source toURL:file error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.spinner stopAnimating];
+            if (!ok || !self.view.window || self.presentedViewController) {
+                [fm removeItemAtURL:dir error:nil]; self.exporting = NO;
+                self.importButton.enabled = self.store != nil; [self refresh];
+                if (!ok) [self alert:@"Не удалось экспортировать" message:error.localizedDescription ?: @"Проверь свободное место."];
+                return;
+            }
+            self.exportDirectory = dir;
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
+            picker.delegate = self; [self presentViewController:picker animated:YES completion:nil];
+        });
+    });
 }
 - (void)clearExport {
     if (self.exportDirectory) [[NSFileManager defaultManager] removeItemAtURL:self.exportDirectory error:nil];
     self.exportDirectory = nil; self.exporting = NO;
+    self.importButton.enabled = self.store != nil && !self.importing;
+    self.exportButton.enabled = [self currentTrack] != nil;
+    if (!self.importing && self.store) self.status.text = [NSString stringWithFormat:@"Локальная медиатека · %lu",(unsigned long)self.rows.count];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { [self clearExport]; }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -453,7 +470,8 @@ static UIImage *CoverImage(NSURL *url) {
     [self dismissViewControllerAnimated:YES completion:^{[previous makeKeyWindow];}];
 }
 - (void)dealloc {
-    [self.tick invalidate]; [self.audio stop]; [[NSNotificationCenter defaultCenter] removeObserver:self]; [self clearExport];
+    [self.tick invalidate]; [self.audio stop]; [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (_exportDirectory) [[NSFileManager defaultManager] removeItemAtURL:_exportDirectory error:nil];
 }
 @end
 

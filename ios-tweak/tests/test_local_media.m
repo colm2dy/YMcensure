@@ -34,7 +34,7 @@ int main(void) {
         NSURL *stored = [store fileURLForTrack:track];
         assert(stored.isFileURL && ![stored isEqual:source]);
         assert([[NSData dataWithContentsOfURL:stored] isEqual:SilentWav()]);
-        assert([store fileURLForTrack:@{@"id":@"../x",@"file":@"../secret.wav"}] == nil);
+        assert(([store fileURLForTrack:@{@"id":@"../x",@"file":@"../secret.wav"}] == nil));
         assert([store importFile:[NSURL URLWithString:@"https://example.com/song.mp3"] error:nil] == nil);
         NSURL *unsupported = [temp URLByAppendingPathComponent:@"file.txt"];
         assert([@"not audio" writeToURL:unsupported atomically:YES encoding:NSUTF8StringEncoding error:nil]);

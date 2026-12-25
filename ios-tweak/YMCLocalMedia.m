@@ -188,7 +188,7 @@ static BOOL ValidTrack(id object) {
 - (BOOL)updateTrack:(NSDictionary *)track title:(NSString *)title artist:(NSString *)artist error:(NSError **)error {
     if (!ValidTrack(track)) return Fail(error, @"Трек не найден.");
     @synchronized (self) {
-        NSUInteger index = [self.records indexOfObjectPassingTest:^BOOL(NSDictionary *item, NSUInteger idx, BOOL *stop) {
+        NSUInteger index = [self.records indexOfObjectPassingTest:^BOOL(NSDictionary *item, __unused NSUInteger idx, __unused BOOL *stop) {
             return [item[@"id"] isEqual:track[@"id"]];
         }];
         if (index == NSNotFound) return Fail(error, @"Трек не найден.");
@@ -206,7 +206,7 @@ static BOOL ValidTrack(id object) {
 - (BOOL)removeTrack:(NSDictionary *)track error:(NSError **)error {
     if (!ValidTrack(track)) return Fail(error, @"Трек не найден.");
     @synchronized(self) {
-        NSUInteger index = [self.records indexOfObjectPassingTest:^BOOL(NSDictionary *item, NSUInteger idx, BOOL *stop) {
+        NSUInteger index = [self.records indexOfObjectPassingTest:^BOOL(NSDictionary *item, __unused NSUInteger idx, __unused BOOL *stop) {
             return [item[@"id"] isEqual:track[@"id"]];
         }];
         if (index == NSNotFound) return Fail(error, @"Трек не найден.");
