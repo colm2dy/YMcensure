@@ -28,8 +28,6 @@ static NSDate *gLastSubDate;
 static NSString *gCurrentTid;         // трек, который сейчас играет из подмены (по плееру)
 static void (^gRefresh)(void);
 static BOOL gPlayerHooked;
-static NSInteger gSleepChoice;
-static NSDate *gSleepChoiceDate;
 static NSString *gInfoSig;
 static UILabel *Lbl(NSString *style, NSString *color, NSString *text);
 static void UpdateExtrasUI(void);
@@ -94,6 +92,7 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 
 static YMCWindow *gWindow;
 static YMCRoot *gRoot;
+static UIView *gPillHost;  // отдельный слой тени; стекло внутри всегда обрезано
 static UIVisualEffectView *gPill;
 static UIView *gDot;
 static UILabel *gPillLabel;
@@ -103,9 +102,8 @@ static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
-static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwLrc;
+static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock;
 static UIStackView *gInfoRow;
-static M3GlassSlider *gSleepSlider, *gSpeedSlider;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject
@@ -128,6 +126,13 @@ static UIColor *KindDot(int k) {
 
 static void SetSheetOpen(BOOL open);
 
+static void SetPillFrame(CGRect frame) {
+    gPillHost.frame = frame;
+    gPill.frame = gPillHost.bounds;
+    CGFloat radius = MIN(frame.size.width, frame.size.height) / 2;
+    gPillHost.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:gPillHost.bounds cornerRadius:radius].CGPath;
+}
+
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
@@ -145,16 +150,19 @@ static void LayoutPill(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
+    CGRect b = gRoot.view.bounds;
     CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
+    CGSize bs = badge ? [gBadge sizeThatFits:CGSizeZero] : CGSizeZero;
+    // Keep the entire pill inside the screen at portrait/narrow widths.
+    CGFloat reserved = badge ? 18 + 18 + 10 + bs.width + 14 : 18 + 18 + 10 + 18;
+    CGFloat labelWidth = MIN(ceil(ls.width), MAX(0, b.size.width - 16 - reserved));
     CGFloat x = 18;
     gDot.frame = CGRectMake(x, 15, 10, 10); x += 18;
-    gPillLabel.frame = CGRectMake(x, 8, ceil(ls.width), 24); x += ceil(ls.width) + 10;
+    gPillLabel.frame = CGRectMake(x, 8, labelWidth, 24); x += labelWidth + 10;
     if (badge) {
-        CGSize bs = [gBadge sizeThatFits:CGSizeZero];
         gBadge.frame = CGRectMake(x, 8, bs.width, 24); x += bs.width + 14;
     } else x += 18;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
-    CGRect b = gRoot.view.bounds;
     CGFloat w = x, h = 40;
     CGPoint pos;
     NSArray *saved = [ud arrayForKey:kPosKey];
@@ -173,7 +181,7 @@ static void LayoutPill(void) {
     pos.y = MAX(si.top, MIN(pos.y, b.size.height - h - si.bottom));
     gPillLabel.alpha = collapsed ? 0 : 1;
     gBadge.alpha = collapsed ? 0 : 1;
-    gPill.frame = CGRectMake(pos.x, pos.y, w, h);
+    SetPillFrame(CGRectMake(pos.x, pos.y, w, h));
 }
 
 static void SetPillExpanded(BOOL e);
@@ -390,17 +398,15 @@ static void Haptic(void) {
     if (gDlgField == keep) gDlgField = nil;
 }
 - (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
-- (void)lrcChanged:(M3Switch *)s { YMCSetLrclibEnabled(s.on); }
-- (void)sleepSliding:(M3GlassSlider *)s { UpdateExtrasUI(); }   // только подпись, пока палец на ползунке
-- (void)sleepCommitted:(M3GlassSlider *)s {
-    gSleepChoice = (NSInteger)roundf(s.value); gSleepChoiceDate = [NSDate date];
-    YMCSleepSet(gSleepChoice);
-    UpdateExtrasUI();
-}
-- (void)speedSliding:(M3GlassSlider *)s { UpdateExtrasUI(); }   // только подпись, пока палец на ползунке
-- (void)speedCommitted:(M3GlassSlider *)s {
-    YMCSpeedSet(s.value);
-    UpdateExtrasUI();
+- (void)copyTrack {
+    NSString *text = YMCNowPlayingShareText();
+    if (!text.length) {
+        ShowDialog(@"Нет трека", @"Включите песню, чтобы скопировать название и ссылку.", nil, @[@"OK"], nil);
+        return;
+    }
+    UIPasteboard.generalPasteboard.string = text;
+    Haptic();
+    ShowDialog(@"Трек скопирован", text, nil, @[@"OK"], nil);
 }
 - (void)selfTest {
     Haptic();
@@ -484,6 +490,86 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     return s;
 }
 
+- (void)lyricsSource {
+    UITextField *source = Field(YMCLyricsSource(), @"https://.../{id}.json", UIKeyboardTypeURL);
+    ShowDialog(@"Источник текстов", @"Подключите свою базу с обычными текстами или LRC. В адресе {id} заменяется на ID трека. Передаётся только ID, без данных аккаунта. Пустое поле отключает внешний источник.", source, @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
+        if (i != 1) return;
+        if (!YMCSetLyricsSource(source.text)) {
+            ShowDialog(@"Неверный адрес", @"Нужен HTTPS-адрес с одним {id}, например https://example.com/lyrics/{id}.json.", nil, @[@"OK"], nil);
+            return;
+        }
+        ShowDialog(@"Сохранено", YMCLyricsSource().length ? @"Новая база используется, если у Яндекса и в локальной базе текста нет." : @"Внешний источник выключен.", nil, @[@"OK"], nil);
+    });
+}
+
+- (void)closeLyricsPreview { [gRoot dismissViewControllerAnimated:YES completion:nil]; }
+
+- (void)showLyricsEntry:(NSDictionary *)entry track:(NSString *)track {
+    NSString *body = [entry[@"plain"] length] ? entry[@"plain"] : entry[@"synced"];
+    UIViewController *vc = [UIViewController new];
+    vc.title = @"Текст трека";
+    vc.view.backgroundColor = M3(@"surface");
+    UITextView *view = [UITextView new];
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    view.editable = NO; view.selectable = YES;
+    view.font = M3Font(@"bodyLarge"); view.textColor = M3(@"onSurface");
+    view.backgroundColor = UIColor.clearColor;
+    view.text = body;
+    view.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
+    [vc.view addSubview:view];
+    [NSLayoutConstraint activateConstraints:@[
+        [view.leadingAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.leadingAnchor],
+        [view.trailingAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.trailingAnchor],
+        [view.topAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.topAnchor],
+        [view.bottomAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.bottomAnchor]
+    ]];
+    vc.navigationItem.prompt = [NSString stringWithFormat:@"ID %@", track];
+    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeLyricsPreview)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [gRoot presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)findLyrics {
+    UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека из ссылки", UIKeyboardTypeNumberPad);
+    ShowDialog(@"Найти текст", @"Проверяет локальный текст и подключённую базу; работает даже если штатная кнопка текста у трека скрыта.", identifier, @[@"Отмена", @"Найти"], ^(NSInteger i) {
+        if (i != 1) return;
+        NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *entry = YMCUserLyrics(track) ?: YMCSourceLyrics(track);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (entry) [self showLyricsEntry:entry track:track];
+                else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Подключите базу в разделе «Источник текстов» или добавьте свой текст.", nil, @[@"OK"], nil);
+            });
+        });
+    });
+}
+
+- (void)ownLyrics {
+    NSString *tid = YMCSeenIdForNowPlaying();
+    if (!tid.length) tid = gCurrentTid;
+    UITextField *identifier = Field(tid, @"ID трека из ссылки", UIKeyboardTypeNumberPad);
+    ShowDialog(@"Свои тексты", @"Вставьте из буфера обмена обычный текст или LRC для точного ID. Сохранение заменяет только ваш локальный текст этого трека.", identifier, @[@"Отмена", @"Удалить", @"Вставить"], ^(NSInteger i) {
+        if (i == 0) return;
+        NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (i == 1) {
+            ShowDialog(@"Удалить свой текст?", @"Другие тексты и основная база не изменятся.", nil, @[@"Отмена", @"Удалить"], ^(NSInteger j) {
+                if (j != 1) return;
+                BOOL ok = YMCSetUserLyrics(track, nil);
+                ShowDialog(ok ? @"Удалено" : @"Не получилось", ok ? @"Свой текст этого трека убран." : @"Проверьте ID и свободное место.", nil, @[@"OK"], nil);
+            });
+            return;
+        }
+        if (i != 2) return;
+        NSString *text = UIPasteboard.generalPasteboard.string;
+        if (![text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+            ShowDialog(@"Буфер пуст", @"Скопируйте текст или LRC и повторите.", nil, @[@"OK"], nil);
+            return;
+        }
+        BOOL ok = YMCSetUserLyrics(track, text);
+        ShowDialog(ok ? @"Текст сохранён" : @"Не удалось сохранить", ok ? @"Откройте текст трека заново. Если клиент запомнил старый ответ, переключите трек." : @"Проверьте ID трека, свободное место и размер текста (до 128 тысяч символов).", nil, @[@"OK"], nil);
+    });
+}
+
 - (void)listSource {
     UITextField *main = Field(YMCListURL(), @"Основной список (https)", UIKeyboardTypeURL);
     UITextField *extra = Field(YMCExtraListURL(), @"Дополнительный список (необязательно)", UIKeyboardTypeURL);
@@ -534,8 +620,8 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 - (void)pan:(UIPanGestureRecognizer *)g {
     CGPoint t = [g translationInView:gRoot.view];
     [g setTranslation:CGPointZero inView:gRoot.view];
-    CGRect f = gPill.frame; f.origin.x += t.x; f.origin.y += t.y;
-    gPill.frame = f;
+    CGRect f = gPillHost.frame; f.origin.x += t.x; f.origin.y += t.y;
+    SetPillFrame(f);
     if (g.state == UIGestureRecognizerStateBegan) [gCollapseTimer invalidate];
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
         CGRect b = gRoot.view.bounds;
@@ -635,12 +721,7 @@ static UIStackView *ChipRow(NSArray<NSString *> *titles, NSArray<NSNumber *> *ta
 
 static void UpdateExtrasUI(void) {
     if (!gInfoRow) return;
-    NSTimeInterval rem = YMCSleepRemaining();
-    if (rem <= 0 && gSleepChoice != 0 && -[gSleepChoiceDate timeIntervalSinceNow] > 2) gSleepChoice = 0;
-    if (!gSleepSlider.dragging) [gSleepSlider setValue:rem > 0 ? (float)(rem / 60.0) : (float)gSleepChoice animated:NO];
-    if (!gSpeedSlider.dragging) [gSpeedSlider setValue:YMCSpeed() animated:NO];
     if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
-    if (gSwLrc.on != YMCLrclibEnabled()) [gSwLrc setOn:YMCLrclibEnabled() animated:YES];
 
     // сведения: сборка, подпись, версия, заблокированные запросы
 #ifndef YMC_BUILD_SHA
@@ -679,13 +760,15 @@ static void BuildUI(UIWindowScene *scene) {
     YMCActions *act = [YMCActions shared];
 
     // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
+    gPillHost = [UIView new];
+    M3Elevate(gPillHost, 3);  // тень снаружи, blur и блик внутри маски капсулы
     gPill = M3GlassCapsule();
-    M3Elevate(gPill, 3);
+    [gPillHost addSubview:gPill];
     gDot = [UIView new]; gDot.layer.cornerRadius = 5;
-    gPillLabel = [UILabel new]; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
+    gPillLabel = [UILabel new]; gPillLabel.lineBreakMode = NSLineBreakByTruncatingTail; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
     gBadge = [M3Chip chip:@"✓ оригинал" style:M3ChipBadge]; gBadge.hidden = YES;
     for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill.contentView addSubview:v];
-    [gRoot.view addSubview:gPill];
+    [gRoot.view addSubview:gPillHost];
     [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(pillTap)]];
     [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
 
@@ -753,33 +836,21 @@ static void BuildUI(UIWindowScene *scene) {
     gSwRevive = [M3Switch new]; [gSwRevive addTarget:act action:@selector(reviveChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMarks = [M3Switch new]; [gSwMarks addTarget:act action:@selector(marksChanged:) forControlEvents:UIControlEventValueChanged];
     gSwBlock = [M3Switch new]; [gSwBlock addTarget:act action:@selector(blockChanged:) forControlEvents:UIControlEventValueChanged];
-    gSwLrc = [M3Switch new]; [gSwLrc addTarget:act action:@selector(lrcChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
-    gSwBlock.on = YMCBlockAnalytics(); gSwLrc.on = YMCLrclibEnabled();
+    gSwBlock.on = YMCBlockAnalytics();
     UILabel *section = Lbl(@"labelLarge", @"primary", @"Защита");
-    UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Плеер");
+    UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Трек и тексты");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
 
-    // таймер сна и скорость: стеклянный ползунок с тактильным щелчком на отметках.
-    // Гонка со скроллом листа уже решена внутри M3GlassSlider (didMoveToWindow).
-    UILabel *sleepLabel = Lbl(@"bodyLarge", @"onSurface", @"Таймер сна");
-    gSleepSlider = [M3GlassSlider new];
-    gSleepSlider.minimumValue = 0; gSleepSlider.maximumValue = 120;
-    gSleepSlider.notches = @[@0, @15, @30, @45, @60, @90, @120];
-    gSleepSlider.formatter = ^NSString *(float v) {
-        if (v < 0.5f) return @"Выключен";
-        return [NSString stringWithFormat:@"%d мин", (int)roundf(v)];
-    };
-    [gSleepSlider addTarget:act action:@selector(sleepSliding:) forControlEvents:UIControlEventValueChanged];
-    [gSleepSlider addTarget:act action:@selector(sleepCommitted:) forControlEvents:UIControlEventEditingDidEnd];
-
-    UILabel *speedLabel = Lbl(@"bodyLarge", @"onSurface", @"Скорость воспроизведения");
-    gSpeedSlider = [M3GlassSlider new];
-    gSpeedSlider.minimumValue = 0.5; gSpeedSlider.maximumValue = 2.0;
-    gSpeedSlider.notches = @[@0.75, @1, @1.25, @1.5, @2];
-    gSpeedSlider.formatter = ^NSString *(float v) { return [NSString stringWithFormat:@"%.2g×", v]; };
-    [gSpeedSlider addTarget:act action:@selector(speedSliding:) forControlEvents:UIControlEventValueChanged];
-    [gSpeedSlider addTarget:act action:@selector(speedCommitted:) forControlEvents:UIControlEventEditingDidEnd];
+    M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
+    [copy addTarget:act action:@selector(copyTrack) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *own = [M3Button button:@"Свои тексты" style:M3ButtonOutlined symbol:@"text.alignleft"];
+    [own addTarget:act action:@selector(ownLyrics) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *find = [M3Button button:@"Найти текст" style:M3ButtonOutlined symbol:@"magnifyingglass"];
+    [find addTarget:act action:@selector(findLyrics) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
+    [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *b in @[copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -803,7 +874,6 @@ static void BuildUI(UIWindowScene *scene) {
     for (UIView *b in @[hist, test, refresh, likes, report, src, mine, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     UIView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
-    UIView *swLrc = SwitchRow(@"Тексты с lrclib", @"Если текста нет у Яндекса. Отправляет название и исполнителя на lrclib.net", gSwLrc);
     UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
 
     // переключатели и кнопки больше не висят прямо на фоне листа отдельными рядами —
@@ -812,9 +882,9 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain), HairlineDivider(),
         SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive), HairlineDivider(),
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
-        swBlock, HairlineDivider(), swLrc,
+        swBlock,
     ]);
-    UIView *playerCard = GlassGroup(@[sleepLabel, gSleepSlider, speedLabel, gSpeedSlider]);
+    UIView *playerCard = GlassGroup(@[copy, find, own, lyrics]);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
     gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
@@ -868,12 +938,10 @@ static void Inspect(AVPlayerItem *item) {
 
 static IMP gOrigPlayerReplace, gOrigQueueReplace;
 static void hookPlayer(id self, SEL _cmd, AVPlayerItem *item) {
-    YMCPlayerRegister((AVPlayer *)self); YMCPlayerItemHook(item);
     ((void (*)(id, SEL, id))gOrigPlayerReplace)(self, _cmd, item);
     Inspect(item);
 }
 static void hookQueue(id self, SEL _cmd, AVPlayerItem *item) {
-    YMCPlayerRegister((AVPlayer *)self); YMCPlayerItemHook(item);
     ((void (*)(id, SEL, id))gOrigQueueReplace)(self, _cmd, item);
     Inspect(item);
 }
@@ -892,7 +960,7 @@ static void InstallPlayerHook(void) {
 
 void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
-    if (!safeMode) { InstallPlayerHook(); YMCInstallPlayHook(); }
+    if (!safeMode) InstallPlayerHook();
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {

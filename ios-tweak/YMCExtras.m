@@ -1,4 +1,5 @@
 #import "YMCExtras.h"
+#import "YMCLyricsFormat.h"
 #import "YMCUI.h"
 #import "YMCRevive.h"
 #import <MediaPlayer/MediaPlayer.h>
@@ -135,7 +136,7 @@ NSDictionary *YMCSeenInfo(NSString *tid) {
 }
 
 static NSString *Norm(NSString *s) {
-    NSString *t = s.lowercaseString;
+    NSString *t = [s isKindOfClass:[NSString class]] ? s.lowercaseString : @"";
     if ([t hasSuffix:@" ✓"]) t = [t substringToIndex:t.length - 2];
     return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
@@ -153,15 +154,30 @@ NSString *YMCSeenIdForNowPlaying(void) {
     EnsureSeen();
     NSString *t = Norm(np[@"t"]), *a = Norm(np[@"a"]);
     NSString *best = nil;
+    BOOL ambiguous = NO;
     @synchronized (gSeenLock) {
         for (NSString *tid in gSeen) {
             NSDictionary *e = gSeen[tid];
             if (![Norm(e[@"t"]) isEqualToString:t]) continue;
             NSString *ea = Norm(e[@"a"]);
-            if (!a.length || !ea.length || [ea containsString:a] || [a containsString:ea]) { best = tid; break; }
+            if (![ea isEqualToString:a]) continue;
+            if (best) { ambiguous = YES; break; }
+            best = tid;
         }
     }
+    if (ambiguous) return nil;
     return best;
+}
+
+NSString *YMCNowPlayingShareText(void) {
+    NSDictionary *np = NowPlayingBasic();
+    if (!np) return nil;
+    NSString *title = [np[@"t"] stringByReplacingOccurrencesOfString:@" ✓" withString:@""];
+    NSString *artist = np[@"a"];
+    NSMutableString *text = [NSMutableString stringWithFormat:@"%@%@%@", artist, artist.length ? @" — " : @"", title];
+    NSString *tid = YMCSeenIdForNowPlaying();
+    if (tid) [text appendFormat:@"\nhttps://music.yandex.ru/track/%@", tid];
+    return text;
 }
 
 NSString *YMCCensorReportText(void) {
@@ -295,174 +311,6 @@ void YMCExportLikes(BOOL json, UIViewController *presenter, void (^done)(NSStrin
     });
 }
 
-#pragma mark - плеер: скорость и таймер сна
-
-// Музыку в приложении играет не AVPlayer, а AVSampleBufferAudioRenderer под управлением
-// AVSampleBufferRenderSynchronizer: скорость задаётся его rate, громкость — у рендерера.
-static NSHashTable<AVSampleBufferRenderSynchronizer *> *gSyncs;
-static IMP gOrigSyncRate, gOrigSyncRateTime, gOrigSyncRateTimeHost, gOrigSyncAddRenderer;
-static int gSyncLogged;
-
-static NSArray<AVSampleBufferRenderSynchronizer *> *AllSyncs(void) {
-    static dispatch_once_t o; dispatch_once(&o, ^{ gSyncs = [NSHashTable weakObjectsHashTable]; });
-    @synchronized (gSyncs) { return gSyncs.allObjects; }
-}
-static void RegisterSync(AVSampleBufferRenderSynchronizer *s) {
-    AllSyncs();
-    @synchronized (gSyncs) { [gSyncs addObject:s]; }
-}
-static void ApplyPitch(id renderer) {
-    if ([renderer respondsToSelector:@selector(setAudioTimePitchAlgorithm:)])
-        [(AVSampleBufferAudioRenderer *)renderer setAudioTimePitchAlgorithm:AVAudioTimePitchAlgorithmSpectral]; // темп без смены тона
-}
-static float MapRate(float rate) {
-    float s = YMCSpeed();
-    return (fabsf(rate - 1.0f) < 0.001f && s != 1.0f) ? s : rate;   // обычное «играть» превращаем в выбранную скорость
-}
-static void LogRate(const char *fn, float from, float to) {
-    if (gSyncLogged < 20) { gSyncLogged++; YMCLogExt([NSString stringWithFormat:@"синхронизатор %s: %.2f → %.2f", fn, from, to]); }
-}
-static void new_syncRate(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate) {
-    RegisterSync(self);
-    float r = MapRate(rate); LogRate("setRate:", rate, r);
-    ((void (*)(id, SEL, float))gOrigSyncRate)(self, _cmd, r);
-}
-static void new_syncRateTime(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate, CMTime t) {
-    RegisterSync(self);
-    float r = MapRate(rate); LogRate("setRate:time:", rate, r);
-    ((void (*)(id, SEL, float, CMTime))gOrigSyncRateTime)(self, _cmd, r, t);
-}
-static void new_syncRateTimeHost(AVSampleBufferRenderSynchronizer *self, SEL _cmd, float rate, CMTime t, CMTime h) {
-    RegisterSync(self);
-    float r = MapRate(rate); LogRate("setRate:time:atHostTime:", rate, r);
-    ((void (*)(id, SEL, float, CMTime, CMTime))gOrigSyncRateTimeHost)(self, _cmd, r, t, h);
-}
-static void new_syncAddRenderer(AVSampleBufferRenderSynchronizer *self, SEL _cmd, id renderer) {
-    RegisterSync(self);
-    ((void (*)(id, SEL, id))gOrigSyncAddRenderer)(self, _cmd, renderer);
-    ApplyPitch(renderer);
-}
-
-static void InstallSyncHooks(void) {
-    Class c = [AVSampleBufferRenderSynchronizer class];
-    Method m1 = class_getInstanceMethod(c, @selector(setRate:));
-    if (m1) gOrigSyncRate = method_setImplementation(m1, (IMP)new_syncRate);
-    Method m2 = class_getInstanceMethod(c, @selector(setRate:time:));
-    if (m2) gOrigSyncRateTime = method_setImplementation(m2, (IMP)new_syncRateTime);
-    Method m3 = class_getInstanceMethod(c, @selector(setRate:time:atHostTime:));
-    if (m3) gOrigSyncRateTimeHost = method_setImplementation(m3, (IMP)new_syncRateTimeHost);
-    Method m4 = class_getInstanceMethod(c, @selector(addRenderer:));
-    if (m4) gOrigSyncAddRenderer = method_setImplementation(m4, (IMP)new_syncAddRenderer);
-    YMCLogExt([NSString stringWithFormat:@"перехват синхронизатора звука: rate %@ %@ %@, addRenderer %@",
-               m1 ? @"✓" : @"✗", m2 ? @"✓" : @"✗", m3 ? @"✓" : @"✗", m4 ? @"✓" : @"✗"]);
-}
-
-static NSHashTable<AVPlayer *> *gPlayers;
-static NSObject *gPlayersLock;
-static float gSpeed;
-static IMP gOrigPlay;
-
-static void EnsurePlayers(void) {
-    static dispatch_once_t o;
-    dispatch_once(&o, ^{ gPlayersLock = [NSObject new]; gPlayers = [NSHashTable weakObjectsHashTable]; });
-}
-
-static NSArray<AVPlayer *> *AllPlayers(void) {
-    EnsurePlayers();
-    @synchronized (gPlayersLock) { return gPlayers.allObjects; }
-}
-
-void YMCPlayerRegister(AVPlayer *p) {
-    if (!p) return;
-    EnsurePlayers();
-    @synchronized (gPlayersLock) { [gPlayers addObject:p]; }
-}
-
-float YMCSpeed(void) {
-    if (gSpeed <= 0) {
-        id v = [UD() objectForKey:@"ymc_speed"];
-        float s = v ? [v floatValue] : 1.0f;
-        gSpeed = (s >= 0.5f && s <= 2.5f) ? s : 1.0f;
-    }
-    return gSpeed;
-}
-
-void YMCPlayerItemHook(AVPlayerItem *item) {
-    if (item && YMCSpeed() != 1.0f) item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral; // скорость без смены тона
-}
-
-void YMCSpeedSet(float s) {
-    gSpeed = s;
-    [UD() setFloat:s forKey:@"ymc_speed"];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        for (AVPlayer *p in AllPlayers()) {
-            if (@available(iOS 16.0, *)) p.defaultRate = s;
-            YMCPlayerItemHook(p.currentItem);
-            if (p.rate > 0) p.rate = s;
-        }
-        for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) {
-            for (AVSampleBufferAudioRenderer *r in sy.renderers) ApplyPitch(r);
-            if (sy.rate > 0) sy.rate = s;   // хук сохранит выбранную скорость
-        }
-    });
-    YMCLogExt([NSString stringWithFormat:@"скорость воспроизведения: %.2f", s]);
-    Notify();
-}
-
-static void hookPlay(AVPlayer *self, SEL _cmd) {
-    YMCPlayerRegister(self);
-    ((void (*)(id, SEL))gOrigPlay)(self, _cmd);
-    float s = YMCSpeed();
-    if (s != 1.0f) {
-        YMCPlayerItemHook(self.currentItem);
-        self.rate = s;
-    }
-}
-
-void YMCInstallPlayHook(void) {
-    if (gOrigPlay) return;
-    InstallSyncHooks();
-    Method m = class_getInstanceMethod([AVPlayer class], @selector(play));
-    if (m) gOrigPlay = method_setImplementation(m, (IMP)hookPlay);
-    YMCLogExt([NSString stringWithFormat:@"перехват play: %@", m ? @"✓" : @"✗"]);
-}
-
-static NSDate *gSleepEnd;
-static NSTimer *gSleepTimer;
-
-static void SetVolume(float v) {
-    for (AVPlayer *p in AllPlayers()) p.volume = v;
-    for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) for (AVSampleBufferAudioRenderer *r in sy.renderers) r.volume = v;
-}
-
-static void SleepTick(void) {
-    NSTimeInterval rem = gSleepEnd ? [gSleepEnd timeIntervalSinceNow] : 0;
-    if (rem <= 0) {
-        for (AVPlayer *p in AllPlayers()) if (p.rate > 0) [p pause];
-        for (AVSampleBufferRenderSynchronizer *sy in AllSyncs()) if (sy.rate > 0) sy.rate = 0;
-        SetVolume(1);
-        [gSleepTimer invalidate]; gSleepTimer = nil; gSleepEnd = nil;
-        YMCLogExt(@"таймер сна: воспроизведение остановлено");
-    } else if (rem <= 10) {
-        SetVolume((float)MAX(0.05, rem / 10.0)); // плавное затухание
-    }
-    Notify();
-}
-
-void YMCSleepSet(NSInteger minutes) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [gSleepTimer invalidate]; gSleepTimer = nil;
-        SetVolume(1);
-        if (minutes <= 0) { gSleepEnd = nil; YMCLogExt(@"таймер сна выключен"); Notify(); return; }
-        gSleepEnd = [NSDate dateWithTimeIntervalSinceNow:minutes * 60.0];
-        gSleepTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { SleepTick(); }];
-        YMCLogExt([NSString stringWithFormat:@"таймер сна: %ld мин", (long)minutes]);
-        Notify();
-    });
-}
-
-NSTimeInterval YMCSleepRemaining(void) { return gSleepEnd ? MAX(0, [gSleepEnd timeIntervalSinceNow]) : 0; }
-
 #pragma mark - аналитика
 
 static NSInteger gBlocked;
@@ -483,47 +331,103 @@ BOOL YMCIsAnalyticsHost(NSString *host) {
 void YMCNoteBlocked(void) { __atomic_add_fetch(&gBlocked, 1, __ATOMIC_RELAXED); Notify(); }
 NSInteger YMCBlockedCount(void) { return gBlocked; }
 
-#pragma mark - тексты с lrclib
+#pragma mark - тексты: своя библиотека и подключаемая база
 
-BOOL YMCLrclibEnabled(void) {
-    id v = [UD() objectForKey:@"ymc_lrclib"];
-    return v ? [v boolValue] : YES;
+static NSObject *LyricsLock(void) {
+    static NSObject *lock; static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    return lock;
 }
-void YMCSetLrclibEnabled(BOOL on) { [UD() setBool:on forKey:@"ymc_lrclib"]; YMCLogExt(on ? @"тексты lrclib включены" : @"тексты lrclib выключены"); }
 
-NSDictionary *YMCLrclibLyrics(NSString *tid) {
-    NSDictionary *info = YMCSeenInfo(tid);
-    if (!info) return nil;
-    static NSCache *cache; static dispatch_once_t o;
-    dispatch_once(&o, ^{ cache = [NSCache new]; });
-    id cached = [cache objectForKey:tid];
-    if (cached) return [cached isKindOfClass:[NSDictionary class]] && [cached count] ? cached : nil;
+static NSString *UserLyricsPath(void) { return [SupportDir() stringByAppendingPathComponent:@"ymc_user_lyrics.json"]; }
 
-    NSString *artist = [[info[@"a"] componentsSeparatedByString:@","].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    NSURLComponents *c = [NSURLComponents componentsWithString:@"https://lrclib.net/api/search"];
-    NSMutableArray *q = [NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"track_name" value:info[@"t"]]];
-    if (artist.length) [q addObject:[NSURLQueryItem queryItemWithName:@"artist_name" value:artist]];
-    c.queryItems = q;
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:c.URL];
-    [r setValue:@"YMcensure (https://t.me/censuregram)" forHTTPHeaderField:@"User-Agent"];
-    NSData *d = SyncGet(r, NULL);
-    id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-    NSDictionary *best = nil;
-    double want = [info[@"d"] doubleValue] / 1000.0, bestDiff = 1e9;
-    if ([j isKindOfClass:[NSArray class]]) for (id e in j) {
-        if (![e isKindOfClass:[NSDictionary class]]) continue;
-        BOOL hasText = [e[@"syncedLyrics"] isKindOfClass:[NSString class]] || [e[@"plainLyrics"] isKindOfClass:[NSString class]];
-        if (!hasText) continue;
-        double diff = want > 0 ? fabs([e[@"duration"] doubleValue] - want) : 0;
-        if (want > 0 && diff > 4) continue; // другая запись — текст не подойдёт
-        if (diff < bestDiff) { bestDiff = diff; best = e; }
+// Все чтения и записи под LyricsLock; загрузка с диска ровно один раз.
+static NSDictionary *gUserLyrics;
+static NSDictionary *LoadUserLyrics(void) {
+    if (gUserLyrics) return gUserLyrics;
+    NSString *path = UserLyricsPath();
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return gUserLyrics = @{};
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id obj = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    // Повреждённую базу не перезаписываем автоматически.
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    return gUserLyrics = obj;
+}
+
+NSDictionary *YMCUserLyrics(NSString *tid) {
+    if (!ValidLyricsID(tid)) return nil;
+    @synchronized (LyricsLock()) { return LyricsEntry(LoadUserLyrics()[tid]); }
+}
+
+BOOL YMCSetUserLyrics(NSString *tid, NSString *text) {
+    if (!ValidLyricsID(tid) || text.length > 128 * 1024) return NO;
+    NSString *clean = LyricsString(text);
+    @synchronized (LyricsLock()) {
+        NSMutableDictionary *db = [LoadUserLyrics() mutableCopy];
+        if (!db) return NO;
+        if (clean) db[tid] = IsTimedLyrics(clean) ? @{@"synced": clean} : @{@"plain": clean};
+        else [db removeObjectForKey:tid];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:db options:0 error:nil];
+        if (!data || ![data writeToFile:UserLyricsPath() atomically:YES]) return NO;
+        gUserLyrics = [db copy];
+        return YES;
     }
-    NSString *syn = [best[@"syncedLyrics"] isKindOfClass:[NSString class]] ? best[@"syncedLyrics"] : nil;
-    NSString *pl = [best[@"plainLyrics"] isKindOfClass:[NSString class]] ? best[@"plainLyrics"] : nil;
-    NSDictionary *out = (syn.length || pl.length) ? @{@"synced": syn ?: @"", @"plain": pl ?: @""} : @{};
-    [cache setObject:out forKey:tid];
-    YMCLogExt([NSString stringWithFormat:@"lrclib: трек %@ — %@", tid, out.count ? @"текст найден" : @"не найден"]);
-    return out.count ? out : nil;
+}
+
+NSString *YMCLyricsSource(void) { return [UD() stringForKey:@"ymc_lyrics_source"] ?: @""; }
+
+BOOL YMCSetLyricsSource(NSString *source) {
+    NSString *clean = [source stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (clean.length && !LyricsSourceURL(clean, @"1")) return NO;
+    if (clean.length) [UD() setObject:clean forKey:@"ymc_lyrics_source"];
+    else [UD() removeObjectForKey:@"ymc_lyrics_source"];
+    return YES;
+}
+
+static NSData *FetchLyricsSource(NSURL *url) {
+    static NSURLSession *session; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.protocolClasses = @[];
+        cfg.HTTPCookieStorage = nil;
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.URLCredentialStorage = nil;
+        cfg.timeoutIntervalForRequest = 5;
+        cfg.timeoutIntervalForResource = 8;
+        session = [NSURLSession sessionWithConfiguration:cfg];
+    });
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    __block NSData *result = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!error && [response isKindOfClass:[NSHTTPURLResponse class]] &&
+            ((NSHTTPURLResponse *)response).statusCode == 200 && [response.URL.scheme.lowercaseString isEqualToString:@"https"] &&
+            data.length <= 300 * 1024) result = data;
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC)) != 0) {
+        [task cancel];
+        return nil;
+    }
+    return result;
+}
+
+NSDictionary *YMCSourceLyrics(NSString *tid) {
+    NSURL *url = LyricsSourceURL(YMCLyricsSource(), tid);
+    if (!url) return nil;
+    static NSCache *cache; static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 100; });
+    NSString *key = url.absoluteString;
+    NSDictionary *hit = [cache objectForKey:key];
+    if (hit && [hit[@"expires"] timeIntervalSinceNow] > 0) return hit[@"lyrics"];
+    // Отдельная сессия без заголовков аккаунта. Передаётся только ID, не название/исполнитель.
+    NSData *data = FetchLyricsSource(url);
+    if (!data.length || data.length > 300 * 1024) return nil;
+    NSDictionary *lyrics = LyricsEntry([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+    if (lyrics) [cache setObject:@{@"lyrics": lyrics, @"expires": [NSDate dateWithTimeIntervalSinceNow:600]} forKey:key];
+    return lyrics; // ошибки и пустые ответы не кешируем
 }
 
 #pragma mark - источник списка

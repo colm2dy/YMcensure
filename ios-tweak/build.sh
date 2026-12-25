@@ -3,6 +3,8 @@
 # слабая ссылка (@executable_path/YMcensure.dylib) прописана в базовой IPA (см. base/README.md).
 set -euo pipefail
 cd "$(dirname "$0")"
+bash tests/test-glass-motion.sh
+bash tests/test-lyrics-format.sh
 BUILD_SHA=$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%MZ)
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)

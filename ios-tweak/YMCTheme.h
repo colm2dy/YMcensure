@@ -29,15 +29,3 @@ typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3But
 @interface M3Button : UIButton
 + (instancetype)button:(NSString *)title style:(M3ButtonStyle)style symbol:(NSString *)symbol;
 @end
-
-// Стеклянный ползунок с тактильными щелчками на заданных отметках.
-@interface M3GlassSlider : UIControl
-@property (nonatomic) float minimumValue, maximumValue;
-@property (nonatomic) float value;                 // программная установка — без отправки событий и щелчков
-@property (nonatomic, copy) NSArray<NSNumber *> *notches;      // значения, на которых ощущается щелчок при протяжке
-@property (nonatomic, copy) NSString *(^formatter)(float value);  // текст над ползунком; nil — без подписи
-@property (nonatomic, readonly) BOOL dragging;
-- (void)setValue:(float)v animated:(BOOL)animated;
-// После добавления в иерархию сам находит родительский UIScrollView и требует,
-// чтобы его собственный жест пролистывания уступал нашему — без этого протяжка дёргается.
-@end

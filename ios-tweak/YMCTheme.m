@@ -1,4 +1,5 @@
 #import "YMCTheme.h"
+#import "YMCGlassMotion.h"
 
 static UIColor *H(uint32_t h) {
     return [UIColor colorWithRed:((h >> 16) & 255) / 255.0 green:((h >> 8) & 255) / 255.0 blue:(h & 255) / 255.0 alpha:1];
@@ -59,6 +60,8 @@ UIFont *M3Font(NSString *style) {
 }
 
 void M3Elevate(UIView *v, NSInteger level) {
+    // UIVisualEffectView requires its own rounded clip; use an external shadow host.
+    if ([v isKindOfClass:[UIVisualEffectView class]]) return;
     v.layer.shadowColor = UIColor.blackColor.CGColor;
     v.layer.shadowOpacity = level ? 0.32 : 0;
     v.layer.shadowRadius = level * 1.6 + 1;
@@ -84,7 +87,7 @@ static void Haptic(void) {
     self.tintView.frame = self.bounds;
     self.sheen.frame = self.bounds;
     if (self.capsule) {
-        CGFloat r = self.bounds.size.height / 2.0;
+        CGFloat r = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0;
         self.layer.cornerRadius = r;
         self.sheen.cornerRadius = r;
     }
@@ -92,18 +95,31 @@ static void Haptic(void) {
 @end
 
 static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
-    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]; // следует теме вью
-    M3GlassHost *glass = [[M3GlassHost alloc] initWithEffect:blur];
+    UIVisualEffect *effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+    BOOL nativeGlass = NO;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if (@available(iOS 26.0, *)) {
+        // Один настоящий интерактивный эффект на парящей капсуле. Вложенные
+        // карточки оставляем матовыми, чтобы не наслаивать несколько линз.
+        if (capsule) {
+            UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+            liquid.interactive = YES;
+            effect = liquid;
+            nativeGlass = YES;
+        }
+    }
+#endif
+    M3GlassHost *glass = [[M3GlassHost alloc] initWithEffect:effect];
     glass.capsule = capsule;
     glass.layer.cornerRadius = r;
-    glass.layer.cornerCurve = kCACornerCurveContinuous;
+    glass.layer.cornerCurve = capsule ? kCACornerCurveCircular : kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
-    glass.layer.borderWidth = 1;
+    glass.layer.borderWidth = nativeGlass ? 0 : 1;
     glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.4].CGColor;
 
     // блик: высветление сверху, как на выпуклой линзе стекла — заметно даже в покое, не только при касании
     CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.32].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
+    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:nativeGlass ? 0 : 0.16].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
     sheen.locations = @[@0, @0.6];
     sheen.startPoint = CGPointMake(0.5, 0); sheen.endPoint = CGPointMake(0.5, 1);
     sheen.cornerRadius = r;
@@ -119,184 +135,13 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
 }
 
 UIVisualEffectView *M3GlassPanel(CGFloat r) { return GlassBase(r, NO); }
-UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }   // плашка, дорожка ползунка и т.п.
+UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }   // парящая плашка
 
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (![glass isKindOfClass:[M3GlassHost class]]) return;
     M3GlassHost *h = (M3GlassHost *)glass;
     [UIView animateWithDuration:0.3 animations:^{ h.tintView.backgroundColor = color; h.tintView.alpha = alpha; }];
 }
-
-#pragma mark - стеклянный ползунок
-
-@implementation M3GlassSlider {
-    UIVisualEffectView *_track;
-    UIView *_fill;
-    UIView *_thumb, *_thumbBody;
-    UIView *_lens;             // бугорок стекла, который «выгибает» дорожку под пальцем — приём slide/flip
-    CAGradientLayer *_lensGlow;
-    CAGradientLayer *_thumbGloss;
-    UILabel *_label;
-    CAGradientLayer *_fillGradient;
-    NSInteger _lastNotchIdx;
-    BOOL _primed;
-    UIPanGestureRecognizer *_panGR;
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    // баг из жизни: внутри UIScrollView наш палец спорил с её собственным жестом пролистывания,
-    // значение прыгало рывками во время протяжки — требуем, чтобы скролл уступал нам
-    UIView *v = self.superview;
-    while (v && ![v isKindOfClass:[UIScrollView class]]) v = v.superview;
-    if ([v isKindOfClass:[UIScrollView class]]) {
-        [((UIScrollView *)v).panGestureRecognizer requireGestureRecognizerToFail:_panGR];
-    }
-}
-
-- (instancetype)initWithFrame:(CGRect)f {
-    if ((self = [super initWithFrame:f])) {
-        _minimumValue = 0; _maximumValue = 1; _value = 0;
-        _track = M3GlassCapsule();
-        _track.userInteractionEnabled = NO;
-        [self addSubview:_track];
-        _fillGradient = [CAGradientLayer layer];
-        _fillGradient.colors = @[(id)M3(@"primary").CGColor, (id)M3(@"onPrimaryContainer").CGColor];
-        _fillGradient.startPoint = CGPointMake(0, 0.5); _fillGradient.endPoint = CGPointMake(1, 0.5);
-        _fill = [UIView new];
-        _fill.layer.cornerCurve = kCACornerCurveContinuous;
-        _fill.clipsToBounds = YES;
-        [_fill.layer addSublayer:_fillGradient];
-        [self addSubview:_fill];
-
-        // линза: мягкое свечение, бегущее под пальцем по дорожке — как будто стекло вспучивается
-        _lens = [UIView new]; _lens.alpha = 0; _lens.userInteractionEnabled = NO; _lens.clipsToBounds = YES;
-        _lensGlow = [CAGradientLayer layer];
-        _lensGlow.type = kCAGradientLayerRadial;
-        _lensGlow.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.7].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
-        _lensGlow.startPoint = CGPointMake(0.5, 0.5); _lensGlow.endPoint = CGPointMake(1, 1);
-        [_lens.layer addSublayer:_lensGlow];
-        [self addSubview:_lens];
-
-        // бегунок: заметный стеклянный шарик в цвете акцента, а не плоский белый кружок — видно и без протяжки.
-        // Тень и обрезка круга — на разных вью: один слой не может одновременно и клипать сублеи, и ронять незаклипанную тень.
-        _thumb = [UIView new];                 // внешний: только цветное свечение-тень, без clipping
-        _thumb.layer.shadowColor = M3(@"primary").CGColor;
-        _thumb.layer.shadowOpacity = 0.8; _thumb.layer.shadowRadius = 8; _thumb.layer.shadowOffset = CGSizeMake(0, 2);
-        _thumbBody = [UIView new];             // внутренний: сам стеклянный шарик, обрезанный по кругу
-        _thumbBody.layer.cornerCurve = kCACornerCurveContinuous;
-        _thumbBody.clipsToBounds = YES;
-        _thumbGloss = [CAGradientLayer layer];
-        _thumbGloss.type = kCAGradientLayerRadial;
-        _thumbGloss.colors = @[(id)UIColor.whiteColor.CGColor, (id)M3(@"primary").CGColor, (id)M3(@"onPrimaryContainer").CGColor];
-        _thumbGloss.locations = @[@0, @0.55, @1];
-        _thumbGloss.startPoint = CGPointMake(0.28, 0.22); _thumbGloss.endPoint = CGPointMake(1, 1);
-        [_thumbBody.layer addSublayer:_thumbGloss];
-        _thumbBody.layer.borderWidth = 1.25; _thumbBody.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.95].CGColor;
-        [_thumb addSubview:_thumbBody];
-        [self addSubview:_thumb];
-        _label = [UILabel new];
-        _label.font = M3Font(@"labelLarge"); _label.textColor = M3(@"onSurface");
-        _label.textAlignment = NSTextAlignmentCenter;
-        [self addSubview:_label];
-        _panGR = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
-        [self addGestureRecognizer:_panGR];
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)];
-        [self addGestureRecognizer:tap];
-    }
-    return self;
-}
-
-- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 56); }
-
-- (CGFloat)ratio { return _maximumValue > _minimumValue ? (self.value - _minimumValue) / (_maximumValue - _minimumValue) : 0; }
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat w = self.bounds.size.width, trackH = 36, ty = self.bounds.size.height - trackH;
-    _track.frame = CGRectMake(0, ty, w, trackH);
-    CGFloat r = [self ratio];
-    CGFloat fw = MAX(trackH, r * w);
-    _fill.frame = CGRectMake(0, ty, fw, trackH);
-    _fill.layer.cornerRadius = trackH / 2.0;
-    _fillGradient.frame = _fill.bounds;
-    CGFloat thumbSize = 32;
-    CGFloat tx = MIN(MAX(fw - thumbSize / 2.0, 2), w - thumbSize);
-    _thumb.frame = CGRectMake(tx, ty + (trackH - thumbSize) / 2.0, thumbSize, thumbSize);
-    _thumbBody.frame = _thumb.bounds;
-    _thumbBody.layer.cornerRadius = thumbSize / 2.0;
-    _thumbGloss.frame = _thumbBody.bounds;
-    _thumbGloss.cornerRadius = thumbSize / 2.0;
-    CGFloat lensW = 72, lensH = trackH + 14;
-    _lens.frame = CGRectMake(CGRectGetMidX(_thumb.frame) - lensW / 2.0, CGRectGetMidY(_thumb.frame) - lensH / 2.0, lensW, lensH);
-    _lens.layer.cornerRadius = lensH / 2.0;
-    _lensGlow.frame = _lens.bounds;
-    _label.frame = CGRectMake(0, 0, w, ty);
-}
-
-- (NSString *)text { return self.formatter ? self.formatter(self.value) : [NSString stringWithFormat:@"%.2f", self.value]; }
-
-- (void)refresh {
-    _label.text = [self text];
-    [self setNeedsLayout];
-}
-
-- (void)setValue:(float)v { [self setValue:v animated:NO]; }
-- (void)setValue:(float)v animated:(BOOL)animated {
-    _value = MIN(MAX(v, _minimumValue), _maximumValue);
-    if (animated) [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:0 animations:^{ [self refresh]; } completion:nil];
-    else [self refresh];
-}
-
-- (void)applyFromLocation:(CGPoint)p send:(BOOL)send {
-    CGFloat w = self.bounds.size.width;
-    float r = (float)MIN(MAX((p.x) / MAX(w, 1), 0), 1);
-    float nv = _minimumValue + r * (_maximumValue - _minimumValue);
-    // лёгкое притяжение к отметкам у самого значения — удобно попасть точно
-    for (NSNumber *n in self.notches) if (fabsf(n.floatValue - nv) < (_maximumValue - _minimumValue) * 0.012f) { nv = n.floatValue; break; }
-    BOOL crossedNotch = NO;
-    for (NSUInteger i = 0; i < self.notches.count; i++) {
-        float n = self.notches[i].floatValue;
-        if ((self.value < n) != (nv < n) || fabsf(nv - n) < 0.0001f) { crossedNotch = YES; }
-    }
-    self.value = nv;
-    [self refresh];
-    if (crossedNotch) { UISelectionFeedbackGenerator *g = [UISelectionFeedbackGenerator new]; [g selectionChanged]; }
-    if (send) [self sendActionsForControlEvents:UIControlEventValueChanged];
-}
-
-- (void)pan:(UIPanGestureRecognizer *)g {
-    CGPoint p = [g locationInView:self];
-    switch (g.state) {
-        case UIGestureRecognizerStateBegan: {
-            _dragging = YES;
-            UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-            [imp prepare]; [imp impactOccurred];
-            [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-                self->_thumb.transform = CGAffineTransformMakeScale(1.22, 1.22);
-                self->_lens.alpha = 1;
-            } completion:nil];
-            [self applyFromLocation:p send:YES];
-            break;
-        }
-        case UIGestureRecognizerStateChanged:
-            [self applyFromLocation:p send:YES];
-            break;
-        default:
-            _dragging = NO;
-            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:0 animations:^{
-                self->_thumb.transform = CGAffineTransformIdentity;
-                self->_lens.alpha = 0;
-            } completion:nil];
-            [self sendActionsForControlEvents:UIControlEventEditingDidEnd];
-    }
-}
-
-- (void)tap:(UITapGestureRecognizer *)g {
-    [self applyFromLocation:[g locationInView:self] send:YES];
-    [self sendActionsForControlEvents:UIControlEventEditingDidEnd];
-}
-@end
 
 #pragma mark - чип
 
@@ -391,11 +236,11 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 - (void)apply {
     if (_on) {
         _track.backgroundColor = M3(@"primary"); _track.layer.borderColor = M3(@"primary").CGColor;
-        _thumb.frame = CGRectMake(24, 4, 24, 24); _thumb.backgroundColor = M3(@"onPrimary");
+        _thumb.bounds = CGRectMake(0, 0, 24, 24); _thumb.center = CGPointMake(36, 16); _thumb.backgroundColor = M3(@"onPrimary");
         _check.strokeColor = M3(@"onPrimaryContainer").CGColor; _check.hidden = NO;
     } else {
         _track.backgroundColor = M3(@"surfaceContainerHighest"); _track.layer.borderColor = M3(@"outline").CGColor;
-        _thumb.frame = CGRectMake(8, 8, 16, 16); _thumb.backgroundColor = M3(@"outline");
+        _thumb.bounds = CGRectMake(0, 0, 16, 16); _thumb.center = CGPointMake(16, 16); _thumb.backgroundColor = M3(@"outline");
         _check.hidden = YES;
     }
     _thumb.layer.cornerRadius = _thumb.bounds.size.width / 2;
@@ -464,10 +309,17 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    // «press»: под пальцем стекло слегка вздувается, а не просто тускнеет
-    [UIView animateWithDuration:h ? 0.12 : 0.4 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.transform = h ? CGAffineTransformMakeScale(1.045, 1.09) : CGAffineTransformIdentity;
-        self.alpha = h ? 0.86 : 1;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        self.transform = CGAffineTransformIdentity;
+        self.alpha = 1;
+        return;
+    }
+    // Size-aware press/release from liquid-glass, driven by UIKit's spring.
+    YMCGlassMotion m = YMCGlassMotionForSize(self.bounds.size.width, self.bounds.size.height);
+    [UIView animateWithDuration:h ? m.pressDuration : m.releaseDuration delay:0
+         usingSpringWithDamping:h ? m.pressDamping : m.releaseDamping initialSpringVelocity:0
+         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = h ? CGAffineTransformMakeScale(m.scale, m.scale) : CGAffineTransformIdentity;
     } completion:nil];
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {

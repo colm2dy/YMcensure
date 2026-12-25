@@ -543,7 +543,7 @@ NSData *YMCLyricsResponse(NSURL *url) {
     return [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
 }
 
-#pragma mark - запасной источник текстов (lrclib.net)
+#pragma mark - собственные тексты и подключаемая база
 
 BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data) {
     if (status != 200 || !data.length) return NO;
@@ -553,19 +553,30 @@ BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data) {
     return [dl isKindOfClass:[NSString class]] && [dl length] > 0;
 }
 
-NSData *YMCLrclibResponse(NSURL *url) {
-    NSArray *c = [url.path componentsSeparatedByString:@"/"];
-    NSString *tid = c.count > 2 ? IdOf(c[2]) : @"";
-    NSDictionary *lr = YMCLrclibLyrics(tid);
-    if (!lr) return nil;
-    NSString *sync = lr[@"synced"], *plain = lr[@"plain"];
+static NSData *LyricsEntryResponse(NSURL *url, NSDictionary *entry, NSString *source) {
+    if (!entry) return nil;
+    NSString *sync = entry[@"synced"], *plain = entry[@"plain"];
     BOOL wantLrc = [[url.query uppercaseString] containsString:@"FORMAT=LRC"];
-    NSString *body = (wantLrc && sync.length) ? sync : (plain.length ? plain : LrcToText(sync));
+    // Не выдаём обычный текст за синхронизированный: метки времени должны быть настоящими.
+    NSString *body = wantLrc ? sync : (plain.length ? plain : LrcToText(sync ?: @""));
     if (!body.length) return nil;
     NSMutableCharacterSet *ok = [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
     [ok addCharactersInString:@"-_.~"];
     NSString *download = [@"data:text/plain;charset=utf-8," stringByAppendingString:[body stringByAddingPercentEncodingWithAllowedCharacters:ok]];
     NSDictionary *res = @{@"invocationInfo": @{}, @"result": @{@"downloadUrl": download, @"lyricId": @0, @"externalLyricId": @"", @"writers": @[],
-                                                              @"major": @{@"id": @0, @"name": @"lrclib", @"prettyName": @"lrclib.net"}}};
+                                                              @"major": @{@"id": @0, @"name": source, @"prettyName": source}}};
     return [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+}
+
+static NSString *LyricsTrackID(NSURL *url) {
+    NSArray *c = [url.path componentsSeparatedByString:@"/"];
+    return c.count > 2 ? IdOf(c[2]) : @"";
+}
+
+NSData *YMCUserLyricsResponse(NSURL *url) {
+    return LyricsEntryResponse(url, YMCUserLyrics(LyricsTrackID(url)), @"Свои тексты");
+}
+
+NSData *YMCSourceLyricsResponse(NSURL *url) {
+    return LyricsEntryResponse(url, YMCSourceLyrics(LyricsTrackID(url)), @"База текстов");
 }

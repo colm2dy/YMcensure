@@ -317,6 +317,15 @@ static void Scan(id node, int *count, BOOL doMark) {
             }
             if (looksLikeTrack || stubTrack) {
                 if (YMCReviveEnabled() && YMCFixTrack(d, tid)) { (*count)++; title = d[@"title"]; }
+                // Локальный текст — точное соответствие ID; чтобы штатная кнопка
+                // текстов появилась даже у трека без текста у Яндекса.
+                NSDictionary *local = YMCUserLyrics(tid);
+                if (local) {
+                    NSDictionary *flags = @{@"hasAvailableTextLyrics": @YES, @"hasAvailableSyncLyrics": @([local[@"synced"] length] > 0)};
+                    if (![d[@"lyricsInfo"] isEqual:flags] || ![d[@"lyricsAvailable"] isEqual:@YES]) {
+                        d[@"lyricsInfo"] = flags; d[@"lyricsAvailable"] = @YES; (*count)++;
+                    }
+                }
                 title = d[@"title"];
                 if ([title isKindOfClass:[NSString class]]) {
                     NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
@@ -472,12 +481,13 @@ static NSString *TrackIdFromURL(NSURL *u) {
     if ([u0.host.lowercaseString hasPrefix:@"api.music."]) YMCNoteApiRequest(self.request);
     if ([u0.path.lowercaseString containsString:@"file-info"]) __atomic_add_fetch(&gFileInfoSeen, 1, __ATOMIC_RELAXED);
     NSURL *u = self.request.URL;
-    if (YMCEnabled() && YMCReviveEnabled() && YMCIsLyricsURL(u)) {
+    if (YMCEnabled() && YMCIsLyricsURL(u)) {
         __weak YMCProtocol *w = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             YMCProtocol *s = w;
             if (!s) return;
-            NSData *body = YMCLyricsResponse(u);
+            NSData *body = YMCUserLyricsResponse(u);
+            if (!body && YMCReviveEnabled()) body = YMCLyricsResponse(u);
             if (!body) { [s startUpstream]; return; }
             NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:200 HTTPVersion:@"HTTP/1.1"
                 headerFields:@{@"Content-Type": @"application/json; charset=utf-8", @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]}];
@@ -517,8 +527,8 @@ static NSString *TrackIdFromURL(NSURL *u) {
                 if (rv) out = rv;
             }
             BOOL lrReplaced = NO;
-            if (YMCEnabled() && YMCLrclibEnabled() && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
-                NSData *lr = YMCLrclibResponse(url);
+            if (YMCEnabled() && YMCLyricsSource().length && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
+                NSData *lr = YMCSourceLyricsResponse(url);
                 if (lr) { out = lr; st = 200; lrReplaced = YES; }
             }
             if (YMCEnabled() && [url.path.lowercaseString containsString:@"file-info"]) {

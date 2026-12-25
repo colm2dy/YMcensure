@@ -1,5 +1,5 @@
-// Дополнительные функции мода: срок подписи, таймер сна, скорость, блок аналитики,
-// экспорт «Мне нравится», тексты с lrclib, источник списка, отчёт о цензуре.
+// Дополнительные функции мода: срок подписи, блок аналитики,
+// экспорт «Мне нравится», свои тексты, источник списка, отчёт о цензуре.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -22,15 +22,6 @@ void YMCNoteApiRequest(NSURLRequest *req);
 // «Мне нравится» в файл
 void YMCExportLikes(BOOL json, UIViewController *presenter, void (^done)(NSString *message));
 
-// плеер
-void YMCPlayerRegister(AVPlayer *p);
-void YMCPlayerItemHook(AVPlayerItem *item);
-void YMCInstallPlayHook(void);
-void YMCSleepSet(NSInteger minutes);           // 0 — выключить
-NSTimeInterval YMCSleepRemaining(void);
-void YMCSpeedSet(float speed);
-float YMCSpeed(void);
-
 // блокировка аналитики
 BOOL YMCBlockAnalytics(void);
 void YMCSetBlockAnalytics(BOOL on);
@@ -38,10 +29,13 @@ BOOL YMCIsAnalyticsHost(NSString *host);
 void YMCNoteBlocked(void);
 NSInteger YMCBlockedCount(void);
 
-// тексты песен с lrclib.net
-BOOL YMCLrclibEnabled(void);
-void YMCSetLrclibEnabled(BOOL on);
-NSDictionary *YMCLrclibLyrics(NSString *tid);  // {synced, plain} или nil
+// Тексты: локальная библиотека и выбранный пользователем HTTPS-источник.
+NSString *YMCNowPlayingShareText(void);
+NSString *YMCLyricsSource(void); // URL-шаблон с {id}; пусто — выключен
+BOOL YMCSetLyricsSource(NSString *source);
+NSDictionary *YMCUserLyrics(NSString *tid);
+BOOL YMCSetUserLyrics(NSString *tid, NSString *text); // nil/пусто — удалить
+NSDictionary *YMCSourceLyrics(NSString *tid); // {plain,synced} или nil
 
 // источник списка замен
 NSString *YMCDefaultListURL(void);
