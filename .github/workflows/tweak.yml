@@ -4,6 +4,7 @@ name: Tweak
 on:
   workflow_dispatch:
   push:
+    branches: ["bro/local-library"]
     tags: ["tweak-v*"]
 permissions:
   contents: write

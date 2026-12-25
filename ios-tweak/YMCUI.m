@@ -5,6 +5,7 @@
 #import "YMCHistory.h"
 #import "YMCRevive.h"
 #import "YMCTheme.h"
+#import "YMCLocalPlayerVC.h"
 #import "YMCExtras.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
@@ -374,6 +375,7 @@ static void Haptic(void) {
     YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
 }
 - (void)openHistory { YMCShowHistory(gRoot); }
+- (void)openLocalPlayer { YMCShowLocalPlayer(gRoot); }
 - (void)openChannel {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
@@ -842,6 +844,8 @@ static void BuildUI(UIWindowScene *scene) {
     UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Трек и тексты");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
 
+    M3Button *local = [M3Button button:@"Моя музыка · локальный плеер" style:M3ButtonFilled symbol:@"music.note.list"];
+    [local addTarget:act action:@selector(openLocalPlayer) forControlEvents:UIControlEventTouchUpInside];
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
     [copy addTarget:act action:@selector(copyTrack) forControlEvents:UIControlEventTouchUpInside];
     M3Button *own = [M3Button button:@"Свои тексты" style:M3ButtonOutlined symbol:@"text.alignleft"];
@@ -850,7 +854,7 @@ static void BuildUI(UIWindowScene *scene) {
     [find addTarget:act action:@selector(findLyrics) forControlEvents:UIControlEventTouchUpInside];
     M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
     [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    for (UIView *b in @[local, copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -884,7 +888,7 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
         swBlock,
     ]);
-    UIView *playerCard = GlassGroup(@[copy, find, own, lyrics]);
+    UIView *playerCard = GlassGroup(@[local, copy, find, own, lyrics]);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
     gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
