@@ -239,7 +239,7 @@ static UIImage *CoverImage(NSURL *url) {
     self.rows = self.store.tracks ?: @[];
     NSDictionary *t = [self currentTrack];
     UIImage *art = CoverImage([self.store artworkURLForTrack:t ?: @{}]);
-    UIImage *fallback = [UIImage systemImageNamed:@"waveform" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:92 weight:UIImageSymbolWeightUltralight]];
+    UIImage *fallback = [UIImage systemImageNamed:@"waveform" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:92 weight:UIImageSymbolWeightUltraLight]];
     self.coverView.image = art ?: fallback; self.coverView.contentMode = art ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
     self.backdrop.image = art; self.miniCover.image = art ?: [UIImage systemImageNamed:@"waveform"];
     self.titleLabel.text = t[@"title"] ?: @"Выбери трек";
